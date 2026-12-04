@@ -16,8 +16,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from ..config import PROJECT_ROOT, Config
+from ..config import Config, load_config
 from ..core.calendar import CalendarService, reminder_due
+from ..core.coach import CoachHistory
 from ..core.engine import Engine, build_sources
 from ..core.knowledge import add_documents
 from ..core.meeting import Meeting
@@ -117,18 +118,26 @@ class ReminderCard(QWidget):
 class TrayApp(QObject):
     refreshed = Signal()
 
-    def __init__(self, app: QApplication, config: Config):
+    def __init__(self, app: QApplication, config: Config, config_path: Path | None = None, start: str = "show"):
         super().__init__()
         self.app = app
         self.config = config
+        self.config_path = config_path
         self.calendar = CalendarService(config)
         self.people = PeopleBook(config.data_path / "people.json")
+        self.history = CoachHistory(config.data_path / "coaching.json")
         self.runner = WhisperRunner(config.stt)       # loaded on first use, then reused
         self.engine: Engine | None = None
+        self.last_engine: Engine | None = None        # the meeting that just ended, for "Rate my last meeting"
+        self.reviewed_engine: Engine | None = None
         self.window = None
+        self.home = None
+        self.extra_windows: list[QWidget] = []
         self.cards: list[ReminderCard] = []
         self.reminded: set[tuple[str, str]] = set()
         self._refreshing = False
+        self._listen_when_ready = start == "listen"
+        self._told_hidden = False
 
         self.tray = QSystemTrayIcon(app_icon(), self)
         self.tray.setToolTip("HeyListen")
@@ -146,11 +155,79 @@ class TrayApp(QObject):
         self.poll = QTimer(self)
         self.poll.timeout.connect(self.refresh_calendar)
         self.poll.start(int(max(1.0, config.calendar.poll_minutes) * 60_000))
-        QTimer.singleShot(500, self.refresh_calendar)
-        if not self.calendar.configured:
+        QTimer.singleShot(300, self.refresh_calendar)
+        if start == "show":
+            QTimer.singleShot(0, self.show_home)
+        elif start == "settings":
+            QTimer.singleShot(0, self.show_home)
+            QTimer.singleShot(200, self.open_settings)
+        elif start == "listen" and not self.calendar.configured:
+            QTimer.singleShot(0, lambda: self.start_listening(None))
+        elif start == "background" and not self.calendar.configured:
             self.tray.showMessage("HeyListen is running",
-                                  "Calendar not connected yet. Right-click the tray icon > Settings to add it.",
+                                  "Calendar not connected yet. Click the tray icon to set it up.",
                                   QSystemTrayIcon.Information, 8000)
+
+    def on_message(self, msg: str) -> None:
+        """Another launch of HeyListen asked us to do something (we are the only copy)."""
+        log.info("Request from another launch: %s", msg)
+        if msg == "listen":
+            if self.engine is None:
+                self.start_listening(self.calendar.current_or_next())
+            else:
+                self.show_window()
+        elif msg == "settings":
+            self.show_home()
+            self.open_settings()
+        elif msg == "show":
+            if self.engine is not None:
+                self.show_window()
+            self.show_home()
+
+    # ---- windows ------------------------------------------------------------------------
+    def show_home(self) -> None:
+        from .home import HomeWindow
+
+        if self.home is None:
+            self.home = HomeWindow(self)
+        self.home.bring_up()
+
+    def hidden_home(self) -> None:
+        if not self._told_hidden:
+            self._told_hidden = True
+            self.tray.showMessage("HeyListen is still running",
+                                  "It will remind you before meetings. Click the tray icon to open it again; "
+                                  "right-click > Quit to stop it.", QSystemTrayIcon.Information, 6000)
+
+    def _keep(self, w: QWidget) -> None:
+        self.extra_windows = [x for x in self.extra_windows if _alive(x)] + [w]
+
+    def show_review(self, review) -> None:
+        from .review import ReviewWindow
+
+        w = ReviewWindow(self, review=review)
+        self._keep(w)
+        w.show()
+
+    def review_last(self, auto: bool = False) -> None:
+        from .review import ReviewWindow
+
+        if self.last_engine is None:
+            return
+        w = ReviewWindow(self, engine=self.last_engine, auto=auto)
+        self._keep(w)
+        w.show()
+        w.raise_()
+        w.activateWindow()
+
+    def reload_config(self) -> None:
+        self.config = load_config(self.config_path)
+        self.calendar = CalendarService(self.config)
+        self.poll.start(int(max(1.0, self.config.calendar.poll_minutes) * 60_000))
+        self.build_menu()
+        self.refresh_calendar()
+        if self.home is not None:
+            self.home.refresh()
 
     # ---- calendar -----------------------------------------------------------------
     def refresh_calendar(self) -> None:
@@ -172,6 +249,11 @@ class TrayApp(QObject):
     def on_refreshed(self) -> None:
         self.build_menu()
         self.check_reminders()
+        if self.home is not None and self.home.isVisible():
+            self.home.refresh()
+        if self._listen_when_ready:
+            self._listen_when_ready = False
+            self.start_listening(self.calendar.current_or_next())
 
     def check_reminders(self, now: datetime | None = None) -> None:
         now = now or datetime.now()
@@ -220,6 +302,10 @@ class TrayApp(QObject):
         now = datetime.now()
         upcoming = self.calendar.upcoming(now)
         today = [m for m in upcoming if m.start.date() == now.date() or m.start < now + timedelta(hours=12)]
+        home = self.menu.addAction("Open HeyListen", self.show_home)
+        f = home.font()
+        f.setBold(True)
+        home.setFont(f)
         if self.engine is not None:
             act = self.menu.addAction("Show captions window")
             act.triggered.connect(self.show_window)
@@ -240,10 +326,12 @@ class TrayApp(QObject):
             a = self.menu.addAction(f"{m.start:%H:%M}  {m.title}{client}")
             a.triggered.connect(lambda _=False, m=m: self.remind(m, f"{m.start:%A %H:%M}".upper()))
         self.menu.addSeparator()
+        if self.last_engine is not None and self.last_engine.transcript:
+            self.menu.addAction("Rate my last meeting…", self.review_last)
         self.menu.addAction("Add reference documents…", self.add_reference_docs)
         self.menu.addAction("Open notes folder", self.open_notes)
         self.menu.addAction("Refresh calendar", self.refresh_calendar)
-        self.menu.addAction("Settings…", self.open_settings)
+        self.menu.addAction("Settings…", lambda: self.open_settings())
         self.menu.addSeparator()
         self.menu.addAction("Quit HeyListen", self.quit)
 
@@ -252,11 +340,7 @@ class TrayApp(QObject):
             if self.window is not None:
                 self.show_window()
             else:
-                m = self.calendar.current_or_next() or next(iter(self.calendar.upcoming()), None)
-                if m is not None:
-                    self.remind(m, f"{m.start:%A %H:%M}".upper())
-                else:
-                    self.tray.showMessage("HeyListen", self.calendar.status, QSystemTrayIcon.Information, 4000)
+                self.show_home()
 
     # ---- listening ----------------------------------------------------------------------
     def start_listening(self, meeting: Meeting | None) -> None:
@@ -274,10 +358,29 @@ class TrayApp(QObject):
         self.build_menu()
 
     def on_window_closed(self) -> None:
+        ended = self.engine
         self.engine = None
         self.window = None
         self.tray.setIcon(app_icon())
+        if ended is not None and ended.transcript:
+            self.last_engine = ended
         self.build_menu()
+        if self.home is not None and self.home.isVisible():
+            self.home.refresh()
+        if ended is not None and ended.transcript:
+            self.after_meeting(ended)
+
+    def after_meeting(self, engine: Engine) -> None:
+        mode = self.config.coach.after_meeting
+        if mode == "off":
+            return
+        me = engine.guess_me()
+        if me is not None:
+            words = sum(len(l.text.split()) for l in engine.review_lines(me) if l.is_me)
+            if words < self.config.coach.min_my_words:
+                log.info("Not reviewing: only %d words from you", words)
+                return
+        self.review_last(auto=(mode == "auto"))
 
     def show_window(self) -> None:
         if self.window is not None:
@@ -318,11 +421,17 @@ class TrayApp(QObject):
         root.mkdir(parents=True, exist_ok=True)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(root)))
 
-    def open_settings(self) -> None:
-        local = PROJECT_ROOT / "config.local.toml"
-        if not local.exists():
-            local.write_text(LOCAL_TEMPLATE, encoding="utf-8")
-        QDesktopServices.openUrl(QUrl.fromLocalFile(str(local)))
+    def open_settings(self, focus: str = "") -> None:
+        from .settings import SettingsDialog
+
+        parent = self.home if self.home is not None and self.home.isVisible() else None
+        dlg = SettingsDialog(self.config, self.config_path, parent, focus=focus)
+        dlg.raise_()
+        dlg.activateWindow()
+        if dlg.exec():
+            self.reload_config()
+            self.tray.showMessage("Settings saved", self.calendar.status if self.calendar.configured
+                                  else "Calendar not connected", QSystemTrayIcon.Information, 4000)
 
     def quit(self) -> None:
         if self.window is not None:
@@ -331,26 +440,22 @@ class TrayApp(QObject):
         self.app.quit()
 
 
-LOCAL_TEMPLATE = """# Your private HeyListen settings. This file is not committed to git.
-# Restart HeyListen after editing (right-click the tray icon > Quit, then start it again).
-
-[calendar]
-# Google Calendar > Settings > (your calendar) > Integrate calendar > "Secret address in iCal format".
-# Paste it between the quotes. Keep it secret: anyone with it can read your calendar.
-ics_url = ""
-remind_minutes = [10, 5, 1]
-auto_listen = false
-
-[suggestions]
-my_name = ""          # your name as people say it, so questions to you trigger a suggestion
-"""
+def _alive(w: QWidget) -> bool:
+    try:
+        return w.isVisible()
+    except RuntimeError:   # already deleted
+        return False
 
 
-def run_tray(config: Config) -> int:
+def run_tray(config: Config, config_path: Path | None = None, start: str = "show", single=None) -> int:
+    """start: show (open the home window), background (tray only), listen, settings."""
     app = QApplication.instance() or QApplication([])
     app.setQuitOnLastWindowClosed(False)
+    app.setApplicationName("HeyListen")
     if not QSystemTrayIcon.isSystemTrayAvailable():
         log.error("No system tray available")
         return 1
-    tray = TrayApp(app, config)   # noqa: F841  (kept alive by the event loop)
+    tray = TrayApp(app, config, config_path, start)
+    if single is not None:
+        single.listen(tray.on_message)
     return app.exec()

@@ -91,6 +91,50 @@ class Engine:
         self._final_lock = threading.Lock()
         self._recent: deque[tuple[float, str, int, str]] = deque(maxlen=40)  # (t, source, id, norm text)
         self._running = False
+        self.started_at: datetime | None = None
+        # Every finished line, for the end-of-meeting review: id -> (start_s, end_s, speaker_id, source, text)
+        self.transcript: dict[int, tuple[float, float, int | None, str, str]] = {}
+        self.subscribe(self._record)
+
+    def _record(self, ev: Event) -> None:
+        if isinstance(ev, Caption) and ev.final:
+            if ev.text:
+                self.transcript[ev.id] = (ev.start_s, ev.end_s, ev.speaker_id, ev.source, ev.text)
+            else:
+                self.transcript.pop(ev.id, None)   # retracted echo or noise
+
+    # ---- end-of-meeting review ---------------------------------------------------------
+    def voices(self) -> list[tuple[str, float, float]]:
+        """(display name, seconds talking, seconds of that on the mic), most talkative first."""
+        totals: dict[str, list[float]] = {}
+        for start, end, sid, source, _ in list(self.transcript.values()):
+            t = totals.setdefault(self.speaker_display(sid, source), [0.0, 0.0])
+            t[0] += max(0.0, end - start)
+            if source == "mic":
+                t[1] += max(0.0, end - start)
+        return sorted(((k, v[0], v[1]) for k, v in totals.items()), key=lambda x: -x[1])
+
+    def guess_me(self) -> str | None:
+        """Which voice is you: the one named like [suggestions] my_name, or on a call
+        (meeting audio heard too) the voice that talked most into the mic."""
+        voices = self.voices()
+        me = self.config.suggestions.my_name.strip().lower()
+        if me:
+            for name, _, _ in voices:
+                if name.lower().split()[0] == me.split()[0]:
+                    return name
+        heard_call = any(src == "system" for *_, src, _ in self.transcript.values())
+        on_mic = [v for v in voices if v[2] > 0]
+        if heard_call and on_mic:
+            return max(on_mic, key=lambda v: v[2])[0]
+        return None
+
+    def review_lines(self, me: str):
+        from .coach import TLine
+
+        return [TLine(start, end, self.speaker_display(sid, source), text,
+                      self.speaker_display(sid, source) == me, source)
+                for start, end, sid, source, text in sorted(self.transcript.values(), key=lambda t: t[0])]
 
     # ---- events ---------------------------------------------------------------
     def subscribe(self, callback: Callable[[Event], None]) -> None:
@@ -280,6 +324,7 @@ class Engine:
             if not self.active_sources:
                 raise RuntimeError("No audio source could be opened")
             self._running = True
+            self.started_at = datetime.now()
             self._publish(Status(
                 "listening", "Input: " + " + ".join(s.device_name for s in self.active_sources),
                 device=self.runner.device_desc, model=self.runner.model_name,

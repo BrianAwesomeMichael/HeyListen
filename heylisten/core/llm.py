@@ -56,19 +56,23 @@ class Claude:
                 self._client = anthropic.Anthropic(timeout=30.0, max_retries=1)
             return self._client
 
-    def complete(self, system: str, user: str, max_tokens: int = 2000) -> str:
+    def complete(self, system: str, user: str, max_tokens: int = 2000, effort: str | None = None,
+                 timeout: float | None = None) -> str:
         ok, why = self.available()
         if not ok:
             raise ClaudeError(why)
         import anthropic
 
+        client = self._get()
+        if timeout:
+            client = client.with_options(timeout=timeout)
         try:
-            response = self._get().beta.messages.create(
+            response = client.beta.messages.create(
                 model=self.cfg.model,
                 max_tokens=max_tokens,   # includes thinking, which Opus 5.5 always does a little of
                 system=system,
                 messages=[{"role": "user", "content": user}],
-                output_config={"effort": self.cfg.effort},
+                output_config={"effort": effort or self.cfg.effort},
                 # If a safety classifier declines, retry on a fallback model in the same call.
                 betas=["server-side-fallback-2026-07-01"],
                 fallbacks="default",
@@ -88,6 +92,8 @@ class Claude:
         if response.stop_reason == "refusal":
             raise ClaudeError("Claude declined this request")
         text = "".join(b.text for b in response.content if b.type == "text").strip()
+        if response.stop_reason == "max_tokens" and text:
+            text += "\n\n_(cut off: reached the length limit)_"
         if not text:
             raise ClaudeError("Claude returned no text")
         return text

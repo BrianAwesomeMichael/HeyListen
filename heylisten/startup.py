@@ -25,7 +25,7 @@ def install() -> str:
     link = startup_folder() / SHORTCUT
     ps = (
         "$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:HL_LINK);"
-        "$s.TargetPath = $env:HL_TARGET; $s.Arguments = '-m heylisten';"
+        "$s.TargetPath = $env:HL_TARGET; $s.Arguments = '-m heylisten --background';"
         "$s.WorkingDirectory = $env:HL_DIR; $s.Description = 'HeyListen meeting assistant'; $s.Save()"
     )
     env = dict(os.environ, HL_LINK=str(link), HL_TARGET=str(target), HL_DIR=str(PROJECT_ROOT))

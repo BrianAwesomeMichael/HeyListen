@@ -76,6 +76,15 @@ class CloudConfig:
     enabled: bool = True             # master switch for anything that leaves this PC
     model: str = "claude-opus-5-5"
     effort: str = "low"              # low keeps suggestions fast
+    api_key: str = ""                # optional; put it in config.local.toml only (Settings does this)
+
+
+@dataclass
+class CoachConfig:
+    after_meeting: str = "auto"      # auto: review me when the meeting window closes | ask | off
+    min_my_words: int = 40           # do not review a meeting where you barely spoke
+    effort: str = "medium"           # the review is worth more thought than a live suggestion
+    history: int = 3                 # how many past reviews' goals to hold you to
 
 
 @dataclass
@@ -141,6 +150,7 @@ class Config:
     terms: TermsConfig = field(default_factory=TermsConfig)
     cloud: CloudConfig = field(default_factory=CloudConfig)
     suggestions: SuggestConfig = field(default_factory=SuggestConfig)
+    coach: CoachConfig = field(default_factory=CoachConfig)
     ui: UiConfig = field(default_factory=UiConfig)
 
     @property
@@ -231,4 +241,61 @@ def load_config(path: Path | None = None) -> Config:
                 log.warning("Unknown config section [%s] ignored", section)
                 continue
             _apply(target, values, section)
+    if cfg.cloud.api_key and not os.environ.get("ANTHROPIC_API_KEY"):
+        os.environ["ANTHROPIC_API_KEY"] = cfg.cloud.api_key   # the SDK reads it from here
     return cfg
+
+
+def local_config_path(path: Path | None = None) -> Path:
+    return (path or PROJECT_ROOT / "config.toml").with_name("config.local.toml")
+
+
+def _toml_value(v) -> str:
+    import json
+
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    if isinstance(v, str):
+        return json.dumps(v, ensure_ascii=False)   # TOML basic strings use the same escapes
+    if isinstance(v, (list, tuple)):
+        return "[" + ", ".join(_toml_value(x) for x in v) + "]"
+    raise TypeError(f"Cannot write {type(v).__name__} to TOML")
+
+
+def dump_toml(data: dict, header: str = "") -> str:
+    """Enough TOML for our settings: top-level keys, [tables] and [[arrays of tables]]."""
+    out = [header.rstrip(), ""] if header else []
+    for k, v in data.items():
+        if not isinstance(v, dict) and not (isinstance(v, list) and v and isinstance(v[0], dict)):
+            out.append(f"{k} = {_toml_value(v)}")
+    for k, v in data.items():
+        if isinstance(v, dict):
+            out += ["", f"[{k}]"] + [f"{kk} = {_toml_value(vv)}" for kk, vv in v.items()]
+    for k, v in data.items():
+        if isinstance(v, list) and v and isinstance(v[0], dict):
+            for item in v:
+                out += ["", f"[[{k}]]"] + [f"{kk} = {_toml_value(vv)}" for kk, vv in item.items()]
+    return "\n".join(out).strip() + "\n"
+
+
+LOCAL_HEADER = """# Your private HeyListen settings (HeyListen > Settings writes this file).
+# Not committed to git. It holds your calendar address and maybe a Claude key: keep it private."""
+
+
+def save_local_settings(updates: dict[str, dict], path: Path | None = None) -> Path:
+    """Merge {section: {key: value}} into config.local.toml, keeping everything else in it."""
+    local = local_config_path(path)
+    data: dict = {}
+    if local.exists():
+        with local.open("rb") as fh:
+            data = tomllib.load(fh)
+    for section, values in updates.items():
+        table = data.setdefault(section, {})
+        for k, v in values.items():
+            table[k] = v
+    tmp = local.with_suffix(".toml.tmp")
+    tmp.write_text(dump_toml(data, LOCAL_HEADER), encoding="utf-8")
+    tmp.replace(local)
+    return local

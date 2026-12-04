@@ -67,6 +67,26 @@ QPushButton:checked {{ background: {ACCENT_BG}; border-color: {ACCENT}; color: {
 QLineEdit {{ background: {SURFACE}; border: 1px solid {BUTTON_BORDER}; border-radius: 8px; padding: 8px 10px;
              color: {TEXT}; font-size: 13px; }}
 QLineEdit:focus {{ border-color: {ACCENT}; }}
+#Card {{ background: {SURFACE}; border-radius: 12px; }}
+#Card QLabel, #Clear {{ background: transparent; }}
+#Heading {{ font-size: 22px; font-weight: 600; background: transparent; }}
+#BigScore {{ font-size: 44px; font-weight: 700; color: {TERM}; background: transparent; }}
+#Body {{ font-size: 13px; color: {TEXT_BODY}; }}
+#Done {{ color: {ACCENT}; font-size: 15px; font-weight: 700; }}
+#Todo {{ color: {TERM}; font-size: 15px; font-weight: 700; }}
+#MeetingRow {{ text-align: left; border: 0; border-radius: 8px; padding: 0 12px; min-height: 40px; color: {TEXT_BODY}; }}
+#MeetingRow:hover {{ background: {PILL}; }}
+#MeetingRow:checked {{ background: {ACCENT_BG}; color: {TEXT}; }}
+#MeetingPast {{ text-align: left; border: 0; border-radius: 8px; padding: 0 12px; min-height: 40px; color: {TEXT_MUTED}; }}
+#MeetingPast:checked {{ background: {PILL}; }}
+#NoteLink {{ text-align: left; border: 0; padding: 0 4px; min-height: 30px; color: {SPEAKER}; background: transparent; }}
+#NoteLink:hover {{ text-decoration: underline; }}
+QCheckBox {{ spacing: 8px; background: transparent; padding: 4px 0; }}
+QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid {BUTTON_BORDER}; border-radius: 4px; background: {SURFACE}; }}
+QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; }}
+QComboBox {{ background: {SURFACE}; border: 1px solid {BUTTON_BORDER}; border-radius: 8px; padding: 6px 10px; color: {TEXT}; min-height: 22px; }}
+QComboBox QAbstractItemView {{ background: {SURFACE}; color: {TEXT}; selection-background-color: {PILL}; }}
+QTextBrowser {{ background: transparent; border: 0; color: {TEXT_BODY}; font-size: 14px; }}
 QMenu {{ background: {SURFACE}; border: 1px solid {BUTTON_BORDER}; padding: 4px; }}
 QMenu::item {{ padding: 6px 16px; border-radius: 4px; }}
 QMenu::item:selected {{ background: {PILL}; }}

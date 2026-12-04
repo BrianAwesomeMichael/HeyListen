@@ -21,7 +21,9 @@ from .config import load_config
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="heylisten", description="Live meeting captions, on this PC only.")
     p.add_argument("--config", type=Path, help="path to config.toml")
-    p.add_argument("--listen", action="store_true", help="open the captions window and listen now (no tray)")
+    p.add_argument("--listen", action="store_true", help="open the captions window and listen now")
+    p.add_argument("--background", action="store_true", help="start in the tray without opening the home window")
+    p.add_argument("--settings", action="store_true", help="open the settings window")
     p.add_argument("--console", action="store_true", help="print captions in the terminal instead of a window")
     p.add_argument("--calendar", action="store_true", help="list the meetings HeyListen sees, with clients, and exit")
     p.add_argument("--ics", help="use this iCal file or URL as the calendar (overrides config)")
@@ -102,9 +104,25 @@ def main(argv: list[str] | None = None) -> int:
     from .core.engine import Engine, build_sources
 
     test_audio = bool(args.file or args.system_file)
-    if not (args.listen or args.console or test_audio):
+    if not (args.console or test_audio):
+        # The normal app: one copy only. A second launch hands its request to the first.
+        from .single import SingleInstance
+
+        start = "listen" if args.listen else "settings" if args.settings else \
+            "background" if args.background else "show"
+        single = SingleInstance()
+        if not single.acquire():
+            if start == "background":
+                return 0
+            from PySide6.QtCore import QCoreApplication
+            _app = QCoreApplication.instance() or QCoreApplication([])  # noqa: F841
+            if single.send(start):
+                logging.getLogger(__name__).info("HeyListen is already running; asked it to %s", start)
+                return 0
+            print("HeyListen is already running but did not answer. Quit it from the tray icon and try again.")
+            return 1
         from .ui.tray import run_tray
-        return run_tray(cfg)
+        return run_tray(cfg, args.config, start, single)
 
     if test_audio:
         sources = []
