@@ -127,12 +127,14 @@ class HomeWindow(QWidget):
         main_card, main_lay = card()
         main_lay.setContentsMargins(14, 6, 14, 10)
         self.main_tabs = QTabWidget()
+        from .work_view import WorkView
+        self.work_view = WorkView(tray)                 # first: what you need to do and watch
+        self.main_tabs.addTab(self.work_view, "My work")
         self.agenda_inner, self.agenda_lay = _tab_page()
         self.main_tabs.addTab(_scroll(self.agenda_inner), "Agenda")
         self.notes_inner, self.notes_lay = _tab_page()
         self.main_tabs.addTab(_scroll(self.notes_inner), "Notes")
-        self.work_inner, self.work_lay = _tab_page()
-        self.main_tabs.addTab(_scroll(self.work_inner), "My work")
+        self.main_tabs.setCurrentIndex(0)
         main_lay.addWidget(self.main_tabs)
         left.addWidget(main_card, 1)
         body.addLayout(left, 3)
@@ -322,7 +324,7 @@ class HomeWindow(QWidget):
     def _select(self, m: Meeting) -> None:
         self.selected_id = m.id
         self._fill_agenda(m)
-        self.main_tabs.setCurrentIndex(0)
+        self.main_tabs.setCurrentIndex(1)
 
     def _fill_agenda(self, m: Meeting | None) -> None:
         lay = self.agenda_lay
@@ -498,87 +500,9 @@ class HomeWindow(QWidget):
         lay.addStretch()
 
     def _fill_work(self) -> None:
-        """ClickUp: what's assigned to you, and the projects you lead with their next due steps."""
-        from datetime import date as _date
-
-        from ..core.work import due_in
-
-        lay = self.work_lay
-        _clear(lay)
-        cu = self.tray.catalog
-        board = self.tray.work.board
-        if not cu.connected:
-            lay.addWidget(_label("Connect ClickUp (Settings) to see your tasks and the projects you lead here.",
-                                 "Subtitle"))
-            b = QPushButton("Connect ClickUp", objectName="SmallButton")
-            b.clicked.connect(lambda: self.tray.open_settings("clickup"))
-            lay.addWidget(b, 0, Qt.AlignLeft)
-            lay.addStretch()
-            return
-        today = _date.today()
-        late_n = sum(1 for w in board.assigned if w.due and w.due < today.isoformat())
-        self.main_tabs.setTabText(2, "My work" + (f" ({late_n} late)" if late_n else ""))
-
-        def due_label(due: str) -> QLabel:
-            n = (_date.fromisoformat(due) - today).days if due else 99
-            lab = QLabel(due_in(due, today), objectName="Overdue" if n < 0 else "DueSoon" if n <= 3 else "DueLater")
-            return lab
-
-        def link(text: str, url: str, name: str = "NoteLink") -> QPushButton:
-            b = QPushButton(text, objectName=name)
-            b.setToolTip("Open in ClickUp")
-            b.setCursor(Qt.PointingHandCursor)
-            if url:
-                b.clicked.connect(lambda _=False, u=url: QDesktopServices.openUrl(QUrl(u)))
-            return b
-
-        lay.addWidget(QLabel("ASSIGNED TO ME", objectName="SectionLabel"))
-        if not board.assigned:
-            lay.addWidget(_label("Nothing open is assigned to you in ClickUp.", "Subtitle"))
-        for w in board.assigned[:15]:
-            row = QHBoxLayout()
-            texts = QVBoxLayout()
-            texts.setSpacing(0)
-            texts.addWidget(link(w.name, w.url))
-            sub = "  ·  ".join(x for x in (w.job, w.status) if x)
-            if sub:
-                texts.addWidget(_label(sub, "Subtitle"))
-            row.addLayout(texts, 1)
-            row.addWidget(due_label(w.due), 0, Qt.AlignTop)
-            lay.addLayout(row)
-
-        lay.addSpacing(10)
-        lay.addWidget(QLabel("PROJECTS I'M LEADING", objectName="SectionLabel"))
-        if not board.projects:
-            lay.addWidget(_label("No open projects list you as PM, Lead or CD/AD.", "Subtitle"))
-        for p in board.projects:
-            head = QHBoxLayout()
-            title = link(p.name, p.url)
-            title.setStyleSheet("font-weight:600; font-size:14px;")
-            head.addWidget(title, 1)
-            tags = " · ".join(x for x in ("/".join(p.roles), p.health, f"{p.late} late" if p.late else "") if x)
-            tl = QLabel(tags, objectName="Overdue" if p.late or p.health in ("Critical",) else "Subtitle")
-            head.addWidget(tl, 0, Qt.AlignVCenter)
-            lay.addLayout(head)
-            lay.addWidget(_label(p.client, "Subtitle"))
-            if not p.next:
-                lay.addWidget(_label("No open steps with due dates.", "Subtitle"))
-            for s in p.next[:3]:
-                row = QHBoxLayout()
-                row.addSpacing(12)
-                row.addWidget(link(f"{s.name}" + (f"  ({s.who})" if s.who else ""), s.url), 1)
-                row.addWidget(due_label(s.due), 0, Qt.AlignVCenter)
-                lay.addLayout(row)
-            lay.addSpacing(6)
-        when = board.synced.replace("T", " ")[:16]
-        foot = QHBoxLayout()
-        foot.addWidget(_label((f"From ClickUp, {when}" if when else "Not loaded yet") +
-                              (f"  ·  {board.error}" if board.error else ""), "Subtitle"), 1)
-        b = QPushButton("Refresh", objectName="SmallButton")
-        b.clicked.connect(lambda: self.tray.sync_jobs(force=True))
-        foot.addWidget(b)
-        lay.addLayout(foot)
-        lay.addStretch()
+        late = self.work_view.refresh()
+        i = self.main_tabs.indexOf(self.work_view)
+        self.main_tabs.setTabText(i, "My work" + (f" ({late} late)" if late else ""))
 
     def _fill_notes(self) -> None:
         lay = self.notes_lay

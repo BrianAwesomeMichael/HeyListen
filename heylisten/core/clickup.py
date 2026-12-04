@@ -170,6 +170,9 @@ class ClickUpClient:
             body["assignees"] = assignees
         return self.post(f"/list/{list_id}/task", body)
 
+    def delete_task(self, task_id: str) -> None:
+        self._call("DELETE", f"/task/{task_id}")
+
     def set_status_done(self, task_id: str) -> None:
         self.put(f"/task/{task_id}", {"status": "complete"})
 

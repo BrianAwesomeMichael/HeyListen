@@ -267,6 +267,7 @@ class TrayApp(QObject):
         """A to-do was added, ticked or changed somewhere: update every place that shows them."""
         if self.home is not None and self.home.isVisible():
             self.home.refresh_tasks()
+            self.home._fill_work()
         if self.tasks_window is not None and _alive(self.tasks_window):
             self.tasks_window.refresh()
 
