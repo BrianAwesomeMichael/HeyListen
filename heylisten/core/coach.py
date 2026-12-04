@@ -261,6 +261,15 @@ class CoachHistory:
         except OSError:
             log.exception("Could not save %s", self.path)
 
+    def remove(self, review: Review) -> None:
+        if review in self.reviews:
+            self.reviews.remove(review)
+            try:
+                self.path.write_text(json.dumps([asdict(r) for r in self.reviews], indent=1, ensure_ascii=False),
+                                     encoding="utf-8")
+            except OSError:
+                log.exception("Could not save %s", self.path)
+
     def latest(self) -> Review | None:
         return self.reviews[-1] if self.reviews else None
 
@@ -289,8 +298,9 @@ def build_prompt(lines: list[TLine], stats: Stats, meeting, history: CoachHistor
 
 
 def review_meeting(lines: list[TLine], meeting, claude, history: CoachHistory, cfg, redactor: Redactor,
-                   names: set[str], me: str, title: str = "") -> Review:
-    """Blocking: compute the numbers, ask Claude (if available), save to history."""
+                   names: set[str], me: str, title: str = "", save: bool = True) -> Review:
+    """Blocking: compute the numbers, ask Claude (if available), save to history
+    (unless save=False: an informal meeting that should not count)."""
     stats = compute_stats(lines)
     r = Review(when=datetime.now().isoformat(timespec="minutes"),
                title=title or (meeting.title if meeting else "Meeting"),
@@ -314,5 +324,6 @@ def review_meeting(lines: list[TLine], meeting, claude, history: CoachHistory, c
         r.goals = r.quick[:3]
     if not r.headline and r.quick:
         r.headline = r.quick[0]
-    history.add(r)
+    if save:
+        history.add(r)
     return r

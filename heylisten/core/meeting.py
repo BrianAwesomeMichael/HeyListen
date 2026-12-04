@@ -43,6 +43,7 @@ class Meeting:
     join_url: str = ""
     client: str = ""            # folder / display name, e.g. "Boston"
     declined: bool = False      # you declined it
+    kind: str = ""              # meeting type from the title: Discovery, Kickoff, Huddle, ...
 
     @property
     def agenda(self) -> list[str]:
@@ -61,6 +62,29 @@ class Meeting:
 
     def names(self) -> list[str]:
         return [p.name for p in self.attendees if p.name]
+
+
+DEFAULT_TYPES: dict[str, list[str]] = {
+    "Discovery": ["discovery", "intake", "needs assessment"],
+    "Kickoff": ["kickoff", "kick-off", "kick off"],
+    "Review": ["review", "feedback", "walkthrough", "walk-through", "presentation", "approval", "demo"],
+    "Planning": ["planning", "roadmap", "strategy", "scoping", "estimate", "proposal"],
+    "Huddle": ["huddle", "standup", "stand-up", "daily", "check-in", "check in"],
+}
+
+
+def meeting_type(title: str, client: str = "", types: dict[str, list[str]] | None = None) -> str:
+    """The kind of meeting from its title ("Boston discovery call" -> Discovery). Without a
+    keyword: Client meeting if a client is on it, otherwise Internal."""
+    low = f" {title.lower()} "
+    for name, words in (types or DEFAULT_TYPES).items():
+        if any(re.search(rf"(?<![a-z]){re.escape(w.lower())}(?![a-z])", low) for w in words):
+            return name
+    return "Client meeting" if client and client not in ("Internal", "Unsorted", "Other") else "Internal"
+
+
+def type_names(types: dict[str, list[str]] | None = None) -> list[str]:
+    return list((types or DEFAULT_TYPES).keys()) + ["Client meeting", "Internal"]
 
 
 def html_to_text(text: str) -> str:

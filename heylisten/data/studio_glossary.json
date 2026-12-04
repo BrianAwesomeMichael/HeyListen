@@ -1,0 +1,293 @@
+{
+ "about": "Terms from a design, 3D, motion graphics and video studio working with medical device companies. These win over the medical glossary when the same letters mean something else (AE, PO, SOW, VO). Entries with auto=false are not highlighted by themselves (everyday words in the studio) but give the right meaning when looked up, and keep the medical meaning from being used.",
+ "terms": [
+  {
+   "term": "AE",
+   "def": "Adobe After Effects: software for motion graphics, animation and compositing."
+  },
+  {
+   "term": "PR",
+   "def": "Adobe Premiere Pro, the video editing software (in a client context it can also mean public relations).",
+   "aliases": [
+    "Premiere"
+   ],
+   "auto": false
+  },
+  {
+   "term": "C4D",
+   "def": "Cinema 4D: Maxon's 3D modeling, animation and rendering software.",
+   "aliases": [
+    "Cinema 4D"
+   ]
+  },
+  {
+   "term": "UE5",
+   "def": "Unreal Engine 5: real-time 3D engine used for interactive and rendered animation.",
+   "aliases": [
+    "Unreal Engine",
+    "UE"
+   ]
+  },
+  {
+   "term": "PSD",
+   "def": "A Photoshop file with its layers kept.",
+   "auto": false
+  },
+  {
+   "term": "MOGRT",
+   "def": "Motion graphics template: an After Effects design packaged so editors can change text in Premiere."
+  },
+  {
+   "term": "PO",
+   "def": "Purchase order: the client's official approval to buy the work, with a number to put on invoices."
+  },
+  {
+   "term": "SOW",
+   "def": "Statement of work: the document that sets a project's scope, deliverables, timeline and price."
+  },
+  {
+   "term": "MSA",
+   "def": "Master services agreement: the overall contract with a client that each statement of work falls under."
+  },
+  {
+   "term": "NDA",
+   "def": "Non-disclosure agreement: a contract to keep the client's information confidential.",
+   "auto": false
+  },
+  {
+   "term": "RFP",
+   "def": "Request for proposal: a client's invitation to bid on a project."
+  },
+  {
+   "term": "RFQ",
+   "def": "Request for quote: a client asking for a price for defined work."
+  },
+  {
+   "term": "VO",
+   "def": "Voiceover: the narration recorded for a video.",
+   "aliases": [
+    "voice over",
+    "voice-over"
+   ]
+  },
+  {
+   "term": "VFX",
+   "def": "Visual effects: imagery added to or changed in footage after filming."
+  },
+  {
+   "term": "CGI",
+   "def": "Computer-generated imagery: 3D-rendered images or animation.",
+   "auto": false
+  },
+  {
+   "term": "B-roll",
+   "def": "Supporting footage cut over the main shot or interview, like product close-ups or a lab.",
+   "auto": false
+  },
+  {
+   "term": "A-roll",
+   "def": "The main footage, usually the interview or presenter speaking.",
+   "auto": false
+  },
+  {
+   "term": "lower third",
+   "def": "A name or caption graphic in the lower part of the screen.",
+   "auto": false
+  },
+  {
+   "term": "bumper",
+   "def": "A short branded clip at the start or end of a video (intro or outro), often with the logo.",
+   "aliases": [
+    "bumpers"
+   ],
+   "auto": false
+  },
+  {
+   "term": "animatic",
+   "def": "A rough timed version of a storyboard, with simple motion and scratch audio, to check pacing before full animation."
+  },
+  {
+   "term": "storyboard",
+   "def": "A sequence of sketches or frames planning each shot of a video or animation.",
+   "auto": false
+  },
+  {
+   "term": "styleframe",
+   "def": "A finished-looking still frame that shows the visual style of an animation before it is made.",
+   "aliases": [
+    "style frame",
+    "style frames"
+   ]
+  },
+  {
+   "term": "keyframe",
+   "def": "A point on the timeline where an animated property is set; the software fills in between.",
+   "auto": false
+  },
+  {
+   "term": "render",
+   "def": "Producing the final images or video file from a 3D scene or edit timeline.",
+   "auto": false
+  },
+  {
+   "term": "comp",
+   "def": "Compositing: combining layers (3D renders, footage, graphics) into the final shot; also a composition in After Effects.",
+   "auto": false
+  },
+  {
+   "term": "rotoscoping",
+   "def": "Tracing around an object frame by frame to cut it out of footage.",
+   "aliases": [
+    "roto"
+   ]
+  },
+  {
+   "term": "color grade",
+   "def": "Adjusting a video's colors and contrast for a consistent final look.",
+   "aliases": [
+    "colour grade",
+    "grading"
+   ],
+   "auto": false
+  },
+  {
+   "term": "LUT",
+   "def": "Look-up table: a preset that converts a video's colors to a chosen look."
+  },
+  {
+   "term": "FPS",
+   "def": "Frames per second: how many images make up one second of video or animation.",
+   "auto": false
+  },
+  {
+   "term": "4K",
+   "def": "Video about 4,000 pixels wide (3840 by 2160), four times the detail of HD.",
+   "auto": false
+  },
+  {
+   "term": "rig",
+   "def": "The control skeleton that lets a 3D model or character be posed and animated.",
+   "auto": false
+  },
+  {
+   "term": "UV",
+   "def": "The map that tells a 3D model how a flat texture wraps around it (in 3D work, not ultraviolet)."
+  },
+  {
+   "term": "PBR",
+   "def": "Physically based rendering: materials set up to react to light like real surfaces."
+  },
+  {
+   "term": "HDRI",
+   "def": "A 360-degree high-dynamic-range photo used to light a 3D scene realistically."
+  },
+  {
+   "term": "kinetic typography",
+   "def": "Animated text that moves in time with narration or music."
+  },
+  {
+   "term": "explainer video",
+   "def": "A short animated video that explains a product, procedure or idea simply.",
+   "auto": false
+  },
+  {
+   "term": "MOA",
+   "def": "Mechanism of action: how a device or drug works in the body, often the subject of an animation."
+  },
+  {
+   "term": "IFU",
+   "def": "Instructions for use: the official, regulated directions that come with a medical device."
+  },
+  {
+   "term": "MLR",
+   "def": "Medical, legal and regulatory review: the client's approval process for anything a medtech company publishes."
+  },
+  {
+   "term": "KOL",
+   "def": "Key opinion leader: an influential physician or expert the client works with."
+  },
+  {
+   "term": "HCP",
+   "def": "Healthcare professional: doctors, nurses and others the content may be made for."
+  },
+  {
+   "term": "510(k)",
+   "def": "The US FDA clearance route showing a new device is as safe and effective as one already on the market.",
+   "aliases": [
+    "510k"
+   ]
+  },
+  {
+   "term": "CTA",
+   "def": "Call to action: what the viewer is asked to do at the end (visit a site, contact sales).",
+   "auto": false
+  },
+  {
+   "term": "UX",
+   "def": "User experience: how easy and pleasant a product, app or site is to use.",
+   "auto": false
+  },
+  {
+   "term": "UI",
+   "def": "User interface: the screens, buttons and layout people interact with.",
+   "auto": false
+  },
+  {
+   "term": "CMS",
+   "def": "Content management system: the tool used to edit a website's content.",
+   "auto": false
+  },
+  {
+   "term": "deliverable",
+   "def": "A finished item promised to the client, like a video file, render set or storyboard.",
+   "aliases": [
+    "deliverables"
+   ],
+   "auto": false
+  },
+  {
+   "term": "scope creep",
+   "def": "Extra work a client asks for beyond the agreed statement of work.",
+   "auto": false
+  },
+  {
+   "term": "change order",
+   "def": "A signed change to a statement of work, adding scope, time or cost.",
+   "auto": false
+  },
+  {
+   "term": "round of revisions",
+   "def": "One batch of client feedback and the changes made for it; SOWs usually limit how many.",
+   "aliases": [
+    "revision round",
+    "rounds of revisions"
+   ],
+   "auto": false
+  },
+  {
+   "term": "proof",
+   "def": "A version sent to the client to check and approve before the final.",
+   "auto": false
+  },
+  {
+   "term": "WIP",
+   "def": "Work in progress: an unfinished version shared to check direction.",
+   "auto": false
+  },
+  {
+   "term": "CD",
+   "def": "Creative director: leads the creative vision across projects.",
+   "auto": false
+  },
+  {
+   "term": "AD",
+   "def": "Art director: responsible for the visual style of a project.",
+   "auto": false
+  },
+  {
+   "term": "DP",
+   "def": "Director of photography: leads the camera and lighting on a shoot.",
+   "auto": false
+  }
+ ]
+}

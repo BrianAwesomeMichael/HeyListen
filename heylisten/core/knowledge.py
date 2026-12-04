@@ -81,21 +81,31 @@ class Passage:
 
 
 class Knowledge:
-    """A small BM25 search over the reference passages for one meeting."""
+    """A small BM25 search over the reference passages for one meeting.
 
-    def __init__(self, folders: list[Path]):
+    Inside a _Reference folder, files directly in it (and in any folder of your
+    own) are always used; a folder named after a meeting type ("Discovery",
+    "Kickoff") is only used for that type of meeting."""
+
+    def __init__(self, folders: list[Path], kind: str = "", kinds: list[str] | None = None):
         self.folders = [f for f in folders if f]
+        self.kind = kind.lower()
+        self.kinds = {k.lower() for k in (kinds or [])}
         self.passages: list[Passage] = []
         self._loaded: dict[Path, float] = {}
         self._lock = threading.Lock()
         self.reload()
+
+    def _wanted(self, path: Path, folder: Path) -> bool:
+        parts = [p.lower() for p in path.relative_to(folder).parts[:-1]]
+        return not parts or parts[0] == self.kind or parts[0] not in self.kinds
 
     def files(self) -> list[Path]:
         out = []
         for folder in self.folders:
             if folder.exists():
                 out += [p for p in sorted(folder.rglob("*")) if p.suffix.lower() in EXTENSIONS and p.is_file()
-                        and not p.name.startswith(("~$", "."))]
+                        and not p.name.startswith(("~$", ".")) and self._wanted(p, folder)]
         return out
 
     def reload(self) -> None:

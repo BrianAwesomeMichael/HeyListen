@@ -63,6 +63,8 @@ QPushButton:checked {{ background: {ACCENT_BG}; border-color: {ACCENT}; color: {
 #SuggestText {{ font-size: 15px; color: {TEXT}; }}
 #PrimaryButton {{ background: {ACCENT}; color: {ON_ACCENT}; border: 0; font-weight: 600; }}
 #PrimaryButton:hover {{ background: {ACCENT_TEXT}; }}
+#EndButton {{ background: #5A2A2A; color: #FFD9D4; border: 1px solid #7A3A36; font-weight: 600; }}
+#EndButton:hover {{ background: #6E3330; }}
 #PrimaryButton:disabled {{ background: {PILL}; color: {TEXT_MUTED}; }}
 QLineEdit {{ background: {SURFACE}; border: 1px solid {BUTTON_BORDER}; border-radius: 8px; padding: 8px 10px;
              color: {TEXT}; font-size: 13px; }}
@@ -87,6 +89,12 @@ QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; }}
 QComboBox {{ background: {SURFACE}; border: 1px solid {BUTTON_BORDER}; border-radius: 8px; padding: 6px 10px; color: {TEXT}; min-height: 22px; }}
 QComboBox QAbstractItemView {{ background: {SURFACE}; color: {TEXT}; selection-background-color: {PILL}; }}
 QTextBrowser {{ background: transparent; border: 0; color: {TEXT_BODY}; font-size: 14px; }}
+QTabWidget::pane {{ border: 0; border-top: 1px solid {BORDER}; }}
+QTabBar::tab {{ background: transparent; color: {TEXT_MUTED}; padding: 10px 16px; border: 0;
+               border-bottom: 2px solid transparent; font-size: 13px; }}
+QTabBar::tab:selected {{ color: {TEXT}; border-bottom-color: {ACCENT}; }}
+QTabBar::tab:hover {{ color: {TEXT}; }}
+QListWidget {{ color: {TEXT_BODY}; font-size: 14px; border: 0; }}
 QMenu {{ background: {SURFACE}; border: 1px solid {BUTTON_BORDER}; padding: 4px; }}
 QMenu::item {{ padding: 6px 16px; border-radius: 4px; }}
 QMenu::item:selected {{ background: {PILL}; }}

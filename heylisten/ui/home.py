@@ -9,7 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QButtonGroup, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget,
+    QButtonGroup, QCheckBox, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget,
 )
 
 from .. import startup
@@ -111,6 +111,8 @@ class HomeWindow(QWidget):
         right.setSpacing(16)
         self.setup_card, self.setup_lay = card("GET SET UP")
         right.addWidget(self.setup_card)
+        self.todo_card, self.todo_lay = card("MY TO-DOS")
+        right.addWidget(self.todo_card)
         self.coach_card, self.coach_lay = card("HOW YOU'RE DOING")
         right.addWidget(self.coach_card)
         self.notes_card, self.notes_lay = card("RECENT NOTES")
@@ -145,6 +147,7 @@ class HomeWindow(QWidget):
         self.subtitle.setText("  ·  ".join(bits))
         self._fill_today(meetings, now)
         self._fill_setup()
+        self._fill_todos()
         self._fill_coach()
         self._fill_notes()
 
@@ -194,7 +197,8 @@ class HomeWindow(QWidget):
             self.detail_lay.addStretch()
             return
         self.detail_lay.addWidget(QLabel(m.title, objectName="Title", wordWrap=True))
-        sub = m.when() + (f"  ·  {m.client}" if m.client not in ("Unsorted", "Other") else "")
+        sub = m.when() + (f"  ·  {m.client}" if m.client not in ("Unsorted", "Other") else "") + \
+            (f"  ·  {m.kind}" if m.kind else "")
         self.detail_lay.addWidget(_label(sub, "Subtitle"))
         if m.external:
             self.detail_lay.addWidget(_label("With: " + ", ".join(p.name for p in m.external)))
@@ -280,6 +284,23 @@ class HomeWindow(QWidget):
                 b.clicked.connect(action)
                 row.addWidget(b, 0, Qt.AlignVCenter)
             self.setup_lay.addLayout(row)
+
+    def _fill_todos(self) -> None:
+        _clear(self.todo_lay)
+        self.todo_lay.addWidget(QLabel("MY TO-DOS", objectName="SectionLabel"))
+        items = self.tray.todos.open_mine()
+        self.todo_card.setVisible(bool(items))
+        for t in items[-12:]:
+            row = QHBoxLayout()
+            box = QCheckBox(t.text)
+            box.setToolTip(f"From {t.meeting}" + (f" · {t.job}" if t.job else "") + (f" · {t.created}" if t.created else "")
+                           + "\nTick when done")
+            box.toggled.connect(lambda on, i=t.id: (self.tray.todos.set_done(i, on), QTimer.singleShot(600, self.refresh)))
+            row.addWidget(box, 1)
+            sub = " · ".join(x for x in (t.client if t.client not in ("Internal", "Unsorted") else "", t.job) if x)
+            if sub:
+                row.addWidget(QLabel(sub, objectName="Subtitle"))
+            self.todo_lay.addLayout(row)
 
     def _fill_coach(self) -> None:
         _clear(self.coach_lay)

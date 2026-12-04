@@ -51,6 +51,58 @@ class NotesWriter:
         self._lock = threading.Lock()
         self._timer: threading.Timer | None = None
         self.ended: datetime | None = None
+        self.off_record = False                  # "Don't save this meeting": write nothing, remove what exists
+        self.shots: list[tuple[datetime, str]] = []   # screenshots: (when, path relative to the notes file)
+        self.extra_sections: list[str] = []      # Markdown added after the meeting (summary, to-dos)
+        self.kind = ""                           # meeting type: Discovery, Kickoff, ...
+        self.job = ""                            # project it belongs to (later: a ClickUp task)
+
+    @property
+    def files_dir(self) -> Path:
+        """Folder next to the notes file for screenshots."""
+        return self.folder / f"{self.path.stem} files"
+
+    def add_screenshot(self, when: datetime, path: Path) -> None:
+        with self._lock:
+            self.shots.append((when, path.relative_to(self.folder).as_posix()))
+        self._schedule()
+
+    def set_off_record(self, on: bool) -> None:
+        with self._lock:
+            self.off_record = on
+        if on:
+            self.delete()
+        else:
+            self._schedule()
+
+    def delete(self) -> None:
+        """Remove the notes file and its screenshots."""
+        import shutil
+
+        for p in (self.path, self.path.with_suffix(".md.tmp")):
+            try:
+                p.unlink(missing_ok=True)
+            except OSError as exc:
+                log.warning("Could not delete %s: %s", p, exc)
+        if self.files_dir.exists():
+            shutil.rmtree(self.files_dir, ignore_errors=True)
+
+    def move_to(self, folder: Path) -> None:
+        """The meeting belongs to another client: move the notes (and screenshots) there."""
+        import shutil
+
+        if folder == self.folder:
+            return
+        old_path, old_files = self.path, self.files_dir
+        with self._lock:
+            self.folder = folder
+            self.path = self._unique_path()
+        folder.mkdir(parents=True, exist_ok=True)
+        if old_files.exists():
+            shutil.move(str(old_files), str(self.files_dir))
+        if old_path.exists():
+            old_path.unlink()
+        self.write()
 
     def _unique_path(self) -> Path:
         base = safe_filename(f"{self.started:%Y-%m-%d} {self.title}")
@@ -106,6 +158,9 @@ class NotesWriter:
                f"{self.started:%A %d %B %Y} · {self.started:%H:%M}–{end:%H:%M}"
                + (f" · Speakers: {', '.join(people)}" if people else ""), "",
                "_Saved automatically by HeyListen. Machine transcript: check before relying on it._", ""]
+        tags = [f"**Type:** {self.kind}" if self.kind else "", f"**Job:** {self.job}" if self.job else ""]
+        if any(tags):
+            out += [" · ".join(t for t in tags if t), ""]
         m = self.meeting
         if m is not None:
             out += [f"**Calendar:** {m.start:%H:%M}–{m.end:%H:%M}"
@@ -124,9 +179,18 @@ class NotesWriter:
                 src = f" _({t.source})_" if t.source and t.source not in ("glossary", "yours") else ""
                 out.append(f"- **{t.term}**: {definition}{src}")
             out.append("")
+        for section in self.extra_sections:
+            out += [section.rstrip(), ""]
         out += ["## Transcript", ""]
         prev_name, prev_end, para = None, None, []
+        shots = sorted(self.shots)
         for l in lines:
+            while shots and shots[0][0] <= l.start:
+                when, rel = shots.pop(0)
+                if para:
+                    out += [" ".join(para), ""]
+                    para, prev_name = [], None
+                out += [f"**{when:%H:%M:%S} Screenshot:** ![Screenshot {when:%H:%M:%S}](<{rel}>)", ""]
             name = self.speaker_name(l)
             if name == prev_name and prev_end and (l.start - prev_end).total_seconds() < MERGE_GAP_S:
                 if not para[-1].rstrip().endswith((".", "?", "!", ",", ":", ";")):
@@ -139,14 +203,17 @@ class NotesWriter:
             prev_name, prev_end = name, l.start
         if para:
             out += [" ".join(para), ""]
+        for when, rel in shots:
+            out += [f"**{when:%H:%M:%S} Screenshot:** ![Screenshot {when:%H:%M:%S}](<{rel}>)", ""]
         return "\n".join(out)
 
     def write(self) -> None:
         with self._lock:
             self._timer = None
-            empty = not self.lines
-        if empty:
-            return   # do not create a file for a meeting where nothing was said
+            empty = not self.lines and not self.shots
+            off = self.off_record
+        if empty or off:
+            return   # nothing said yet, or "Don't save this meeting"
         text = self.render()
         tmp = self.path.with_suffix(".md.tmp")
         try:

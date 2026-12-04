@@ -20,6 +20,7 @@ class AudioConfig:
     mic_device: str = ""
     system_device: str = ""
     drop_echo: bool = True
+    record: bool = False      # keep each meeting's audio (for testing only); the window can turn it on per meeting
 
 
 @dataclass
@@ -48,8 +49,10 @@ class SpeakersConfig:
     remember_voices: bool = True
     model: str = "wespeaker_en_voxceleb_resnet34_LM"
     match_threshold: float = 0.6
+    call_match_threshold: float = 0.7   # call audio (compressed, one channel) makes voices sound more alike
     known_threshold: float = 0.6
     min_new_speaker_s: float = 1.2
+    mic_is_me: str = "auto"            # auto: on a call, the mic is you | always | never
 
 
 @dataclass
@@ -108,6 +111,7 @@ class UiConfig:
 class CompanyConfig:
     name: str = "GoMeditech"
     domains: list[str] = field(default_factory=lambda: ["gomeditech.com"])   # "us": never a client
+    about: str = ""   # what the company does, so terms get the right meaning; empty = design/3D/video studio for medtech
 
 
 @dataclass
@@ -152,6 +156,7 @@ class Config:
     suggestions: SuggestConfig = field(default_factory=SuggestConfig)
     coach: CoachConfig = field(default_factory=CoachConfig)
     ui: UiConfig = field(default_factory=UiConfig)
+    meeting_types: dict[str, list[str]] = field(default_factory=dict)   # empty = built-in (Discovery, Kickoff, ...)
 
     @property
     def notes_path(self) -> Path:
@@ -231,6 +236,9 @@ def load_config(path: Path | None = None) -> Config:
         for section, values in data.items():
             if section == "data_dir":
                 cfg.data_dir = values
+                continue
+            if section == "meeting_types":   # name = ["title", "keywords"]
+                cfg.meeting_types = {k: [str(w) for w in v] for k, v in values.items() if isinstance(v, list)}
                 continue
             if section == "clients":   # [[clients]] tables
                 cfg.clients = [ClientConfig(**{k: v for k, v in c.items() if k in ("name", "domains", "folder")})

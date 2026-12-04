@@ -19,9 +19,10 @@ from PySide6.QtWidgets import (
 from ..config import Config, load_config
 from ..core.calendar import CalendarService, reminder_due
 from ..core.coach import CoachHistory
+from ..core.wrapup import JobBook, TodoList
 from ..core.engine import Engine, build_sources
 from ..core.knowledge import add_documents
-from ..core.meeting import Meeting
+from ..core.meeting import Meeting, type_names
 from ..core.people import PeopleBook
 from ..core.transcriber import WhisperRunner
 from . import theme
@@ -126,6 +127,8 @@ class TrayApp(QObject):
         self.calendar = CalendarService(config)
         self.people = PeopleBook(config.data_path / "people.json")
         self.history = CoachHistory(config.data_path / "coaching.json")
+        self.todos = TodoList(config.data_path / "todos.json")
+        self.jobs = JobBook(config.data_path / "jobs.json")
         self.runner = WhisperRunner(config.stt)       # loaded on first use, then reused
         self.engine: Engine | None = None
         self.last_engine: Engine | None = None        # the meeting that just ended, for "Rate my last meeting"
@@ -371,16 +374,30 @@ class TrayApp(QObject):
             self.after_meeting(ended)
 
     def after_meeting(self, engine: Engine) -> None:
-        mode = self.config.coach.after_meeting
-        if mode == "off":
+        """The wrap-up window: summary, to-dos, client/job, how you did, suggestion feedback."""
+        if engine.off_record:
+            self.tray.showMessage("Meeting not saved", "Nothing was kept from that meeting.",
+                                  QSystemTrayIcon.Information, 4000)
             return
+        from .wrapup import WrapUpWindow
+
+        mode = self.config.coach.after_meeting
         me = engine.guess_me()
-        if me is not None:
+        if mode == "auto" and me is not None:
             words = sum(len(l.text.split()) for l in engine.review_lines(me) if l.is_me)
             if words < self.config.coach.min_my_words:
-                log.info("Not reviewing: only %d words from you", words)
-                return
-        self.review_last(auto=(mode == "auto"))
+                log.info("Not reviewing automatically: only %d words from you", words)
+                mode = "ask"
+        w = WrapUpWindow(self, engine, review_mode=mode)
+        self._keep(w)
+        w.show()
+        w.raise_()
+        w.activateWindow()
+
+    def after_wrapup(self) -> None:
+        self.build_menu()
+        if self.home is not None:
+            self.home.refresh()
 
     def show_window(self) -> None:
         if self.window is not None:
@@ -409,9 +426,17 @@ class TrayApp(QObject):
         choice, ok = QInputDialog.getItem(None, "Which client?", "Use these documents for:", options, default, True)
         if not ok:
             return
+        any_kind = "Any kind of meeting"
+        kinds = [any_kind] + type_names(self.config.meeting_types or None)
+        kind, ok = QInputDialog.getItem(None, "Which kind of meeting?",
+                                        "Use them for (from the meeting title, e.g. \"discovery\"):", kinds, 0, False)
+        if not ok:
+            return
         root = self.config.notes_path
         target = root / self.config.knowledge.folder_name if choice == everyone else \
             root / choice / self.config.knowledge.folder_name
+        if kind != any_kind:
+            target = target / kind
         added = add_documents(files, target)
         self.tray.showMessage("Reference documents added", f"{len(added)} file(s) in {target}",
                               QSystemTrayIcon.Information, 5000)

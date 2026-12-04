@@ -22,10 +22,13 @@ import numpy as np
 
 from ..config import Config
 from .audio import LoopbackSource, MicSource
+from .cleanup import (
+    fix_name_spelling, is_echo, is_name_salad, name_tokens, plausible_name, remove_name_runs, strip_repeat, words,
+)
 from .events import Caption, Event, Notice, SpeakerUpdate, Status
 from .knowledge import Knowledge, reference_folders
 from .llm import Claude
-from .meeting import Meeting
+from .meeting import Meeting, meeting_type, type_names
 from .naming import NameGuesser
 from .notes import NotesWriter
 from .people import PeopleBook, resolve_name
@@ -35,8 +38,8 @@ from .transcriber import StreamingTranscriber, WhisperRunner
 
 log = logging.getLogger(__name__)
 
-ECHO_WINDOW_S = 8.0
-ECHO_SIMILARITY = 0.6
+MIC_ME = "__mic__"     # "which voice is you": everything said into my microphone
+ECHO_WINDOW_S = 25.0   # a long call line can finish well after the mic's copy of its first half
 
 
 def _norm(text: str) -> str:
@@ -80,16 +83,34 @@ class Engine:
         self.redactor = Redactor()
         self.suggester = Suggester(config.suggestions, self.claude, self._publish, self.redactor)
         self.suggester.meeting = meeting
+        from .feedback import SuggestionFeedback
+        self.suggester.feedback = SuggestionFeedback(config.data_path / "suggestion_feedback.json")
         self.client = meeting.client if meeting else "Unsorted"
+        title = notes_title or (meeting.title if meeting else "")
+        self.kind = (meeting.kind if meeting and meeting.kind else
+                     meeting_type(title, self.client, config.meeting_types) if title else "")
+        self.job = ""                     # the project this meeting belongs to (chosen after the meeting)
         self.knowledge: Knowledge | None = None
         if config.knowledge.enabled:
-            self.knowledge = Knowledge(reference_folders(config.notes_path, self.client, config.knowledge.folder_name))
+            self.knowledge = Knowledge(reference_folders(config.notes_path, self.client, config.knowledge.folder_name),
+                                       kind=self.kind, kinds=type_names(config.meeting_types or None))
             self.suggester.knowledge = self.knowledge
             self.suggester.knowledge_chars = config.knowledge.max_chars
         self.notes: NotesWriter | None = None
         self.notes_title = notes_title or (meeting.title if meeting else "") or config.notes.title
         self._final_lock = threading.Lock()
-        self._recent: deque[tuple[float, str, int, str]] = deque(maxlen=40)  # (t, source, id, norm text)
+        self._recent: deque = deque(maxlen=60)   # (t, source, caption id, words) of recent finals
+        self._last_final: dict[str, tuple[float, str]] = {}   # source -> (end_s, text)
+        self._partials: dict[str, tuple[float, list[str]]] = {}   # source -> (time, words) of the live line
+        self._shown_mic_partials: set[int] = set()
+        self._first_names: list[str] = []
+        self._full_names: list[str] = []
+        self._name_tokens: set[str] = set()
+        self._refresh_names()
+        self.record_audio = config.audio.record   # keep the meeting's audio (testing only; off by default)
+        self.recorder = None
+        self.last_recording = None
+        self.off_record = False                   # "Don't save this meeting"
         self._running = False
         self.started_at: datetime | None = None
         # Every finished line, for the end-of-meeting review: id -> (start_s, end_s, speaker_id, source, text)
@@ -118,6 +139,8 @@ class Engine:
         """Which voice is you: the one named like [suggestions] my_name, or on a call
         (meeting audio heard too) the voice that talked most into the mic."""
         voices = self.voices()
+        if self.mic_is_me() and any(v[0] == self.my_display() for v in voices):
+            return self.my_display()
         me = self.config.suggestions.my_name.strip().lower()
         if me:
             for name, _, _ in voices:
@@ -132,9 +155,13 @@ class Engine:
     def review_lines(self, me: str):
         from .coach import TLine
 
-        return [TLine(start, end, self.speaker_display(sid, source), text,
-                      self.speaker_display(sid, source) == me, source)
-                for start, end, sid, source, text in sorted(self.transcript.values(), key=lambda t: t[0])]
+        """me: a voice's display name, or MIC_ME for "everything on my microphone"."""
+        out = []
+        for start, end, sid, source, text in sorted(self.transcript.values(), key=lambda t: t[0]):
+            who = self.speaker_display(sid, source)
+            mine = source == "mic" if me == MIC_ME else who == me
+            out.append(TLine(start, end, "Me" if mine and me == MIC_ME else who, text, mine, source))
+        return out
 
     # ---- events ---------------------------------------------------------------
     def subscribe(self, callback: Callable[[Event], None]) -> None:
@@ -174,9 +201,12 @@ class Engine:
     def _refresh_names(self) -> None:
         voices = self.speakers.known_names() if self.speakers is not None else []
         attendees = self.meeting.names() if self.meeting else []
-        # Whisper hints: today's attendees (first and full names) and known voices.
-        hints = list(dict.fromkeys([n.split()[0] for n in attendees] + attendees + voices))
-        self.runner.hotwords = " ".join(hints)[:400]
+        # No Whisper hints: passing names made Whisper print the list of names during quiet
+        # moments. Names are spelled right afterwards instead (fix_name_spelling).
+        self.runner.hotwords = ""
+        self._first_names = list(dict.fromkeys(n.split()[0] for n in attendees + voices if n))
+        self._full_names = [n for n in dict.fromkeys(attendees + voices) if " " in n]
+        self._name_tokens = name_tokens(attendees + voices)
         self.suggester.names = set(attendees) | set(voices) | {n.split()[0] for n in attendees}
 
     def rename_speaker(self, speaker_id: int, name: str | None) -> None:
@@ -203,9 +233,26 @@ class Engine:
             sp = self.speakers.speakers.get(speaker_id)
             if sp is not None:
                 return sp.update_event().display
+        if source == "mic" and self.mic_is_me():
+            return self.my_display()
         return {"mic": "Room", "system": "Meeting"}.get(source, source)
 
-    def is_me(self, speaker_id: int | None) -> bool:
+    def my_display(self) -> str:
+        return self.config.suggestions.my_name.strip() or "Me"
+
+    def mic_is_me(self) -> bool:
+        """On a call (meeting audio is being captured too), whoever talks into the mic is you."""
+        mode = self.config.speakers.mic_is_me
+        if mode == "never":
+            return False
+        if mode == "always":
+            return True
+        return any(s.name == "system" for s in self.active_sources) and \
+            any(s.name == "mic" for s in self.active_sources)
+
+    def is_me(self, speaker_id: int | None, source: str = "") -> bool:
+        if source == "mic" and self.mic_is_me():
+            return True
         me = self.config.suggestions.my_name.strip().lower()
         if not me or self.speakers is None:
             return False
@@ -221,6 +268,21 @@ class Engine:
         if self.terms is not None:
             self.terms.look_up(word)
 
+    def hide_term(self, key: str, days: int = 1) -> None:
+        if self.terms is not None:
+            self.terms.hide(key, days)
+
+    def ignore_term(self, key: str) -> None:
+        if self.terms is not None:
+            self.terms.ignore(key)
+
+    def wrong_term(self, key: str) -> bool:
+        return self.terms.wrong(key) if self.terms is not None else False
+
+    def set_term_definition(self, key: str, definition: str) -> None:
+        if self.terms is not None:
+            self.terms.set_definition(key, definition)
+
     def suggest(self, mode: str = "reply", reason: str = "Asked by you") -> None:
         self.suggester.request(mode, reason)
 
@@ -229,51 +291,117 @@ class Engine:
 
     # ---- transcript pipeline ---------------------------------------------------------
     def _is_echo(self, cap: Caption) -> bool:
-        """With speakers (not headphones), the mic hears the meeting audio too.
-        Keep the clean system-audio copy and drop/retract the mic copy."""
+        """With speakers (not headphones), the mic hears the meeting audio too, and
+        transcribes it a little differently and split in different places. Keep the
+        clean system-audio copy; drop (or retract) mic lines mostly covered by it."""
         if not self.config.audio.drop_echo or len(self.active_sources) < 2:
             return False
-        now, norm = time.monotonic(), _norm(cap.text)
-        for t, source, cid, other in list(self._recent):
-            if now - t > ECHO_WINDOW_S or source == cap.source or not other or not norm:
-                continue
-            if difflib.SequenceMatcher(None, norm, other).ratio() >= ECHO_SIMILARITY:
-                if cap.source == "mic":
-                    return True
-                # The system copy arrived second: retract the earlier mic line.
-                self._recent.remove((t, source, cid, other))
-                self._publish(Caption(id=cid, text="", final=True, source=source, start_s=0, end_s=0))
-        self._recent.append((now, cap.source, cap.id, norm))
+        now, ws = time.monotonic(), words(cap.text)
+        recent = [r for r in self._recent if now - r[0] <= ECHO_WINDOW_S]
+        self._recent = deque(recent, maxlen=60)
+        calls = [r[3] for r in recent if r[1] == "system"]
+        if cap.source == "mic":
+            if is_echo(ws, calls):
+                return True
+        elif cap.source == "system":
+            for r in [r for r in recent if r[1] == "mic"]:
+                if is_echo(r[3], calls + [ws]):
+                    # The call copy arrived second: take the earlier mic line back.
+                    self._recent.remove(r)
+                    self.transcript.pop(r[2], None)
+                    log.info("Retracted mic echo: %s", " ".join(r[3]))
+                    self._publish(Caption(id=r[2], text="", final=True, source="mic", start_s=0, end_s=0))
+        self._recent.append((now, cap.source, cap.id, ws))
         return False
+
+    def _mic_partial_is_echo(self, cap: Caption) -> bool:
+        if not self.config.audio.drop_echo or len(self.active_sources) < 2:
+            return False
+        now = time.monotonic()
+        calls = [r[3] for r in self._recent if r[1] == "system" and now - r[0] <= ECHO_WINDOW_S]
+        t, sys_partial = self._partials.get("system", (0.0, []))
+        if now - t <= 6.0:
+            calls.append(sys_partial)
+        return is_echo(words(cap.text), calls)
+
+    def _clean(self, cap: Caption) -> str:
+        """Fix what Whisper gets wrong before anyone sees the line."""
+        text = cap.text
+        if is_name_salad(text, self._name_tokens):
+            log.info("Dropped made-up names: %s", text)
+            return ""
+        text = remove_name_runs(text, self._full_names)
+        prev = self._last_final.get(cap.source)
+        if prev and cap.start_s - prev[0] < 3.0:
+            stripped = strip_repeat(prev[1], text)
+            if stripped != text:
+                log.info("Removed repeated words: %r -> %r", text, stripped)
+                text = stripped
+        text = fix_name_spelling(text, self._first_names)
+        return text
+
+    def _plausible(self, name: str, confirmed: bool) -> bool:
+        known = self.known_names()
+        if confirmed and not any(name.split()[0].lower() == k.split()[0].lower() for k in known):
+            return plausible_name(name, [])     # "I'm Priya": fine even if we have never met
+        return plausible_name(name, known)
 
     def _on_transcript(self, event: Event, audio: np.ndarray | None) -> None:
         if not isinstance(event, Caption):
             self._publish(event)
             return
         if not event.final:
-            if self.speakers is not None and audio is not None and event.text:
+            self._partials[event.source] = (time.monotonic(), words(event.text))
+            if event.source == "mic" and self._mic_partial_is_echo(event):
+                # The mic is hearing the call: don't show a second live copy of what they say.
+                if event.id in self._shown_mic_partials:
+                    self._shown_mic_partials.discard(event.id)
+                    self._publish(Caption(id=event.id, text="", final=True, source="mic", start_s=0, end_s=0))
+                return
+            if event.source == "mic":
+                self._shown_mic_partials.add(event.id)
+            if self.speakers is not None and event.source == "mic" and self.mic_is_me():
+                event = dataclasses.replace(event, speaker_id=self.speakers.me_speaker(self.my_display()))
+            elif self.speakers is not None and audio is not None and event.text:
                 try:
-                    event = dataclasses.replace(event, speaker_id=self.speakers.identify(audio, commit=False))
+                    event = dataclasses.replace(event, speaker_id=self.speakers.identify(
+                        audio, commit=False, source=event.source))
                 except Exception:
                     log.exception("Speaker peek failed")
             self._publish(event)
             return
 
         with self._final_lock:   # finals from mic and system are processed one at a time
+            if event.text:
+                cleaned = self._clean(event)
+                if cleaned != event.text:
+                    event = dataclasses.replace(event, text=cleaned)
             if event.text and self._is_echo(event):
                 log.info("Dropped mic echo of meeting audio: %s", event.text)
                 event = dataclasses.replace(event, text="")
-            if event.text and self.speakers is not None and audio is not None:
+            if event.text:
+                self._last_final[event.source] = (event.end_s, event.text)
+            mine = event.source == "mic" and self.mic_is_me()
+            if event.text and mine and self.speakers is not None:
+                event = dataclasses.replace(event, speaker_id=self.speakers.me_speaker(self.my_display()))
+            elif event.text and self.speakers is not None and audio is not None:
                 try:
-                    sid = self.speakers.identify(audio, commit=True)
+                    sid = self.speakers.identify(audio, commit=True, source=event.source)
                     event = dataclasses.replace(event, speaker_id=sid)
-                    if self.config.speakers.auto_name:
-                        for g in self.guesser.observe(sid, event.text, event.end_s, self.speakers.name_of(sid)):
-                            full = self.resolve(g.name)
-                            log.info("Name guess: Speaker %s is %s (%s)", g.speaker_id, full, g.reason)
-                            self.speakers.apply_guess(g.speaker_id, full, g.confirmed)
                 except Exception:
                     log.exception("Speaker identification failed")
+            if event.text and self.speakers is not None and self.config.speakers.auto_name:
+                try:
+                    sid = event.speaker_id
+                    for g in self.guesser.observe(sid, event.text, event.end_s, self.speakers.name_of(sid)):
+                        full = self.resolve(g.name)
+                        if not self._plausible(full, g.confirmed):
+                            log.info("Ignored name guess %r (not someone in this meeting)", full)
+                            continue
+                        log.info("Name guess: Speaker %s is %s (%s)", g.speaker_id, full, g.reason)
+                        self.speakers.apply_guess(g.speaker_id, full, g.confirmed)
+                except Exception:
+                    log.exception("Name guessing failed")
             if event.text and self.terms is not None:
                 try:
                     event = dataclasses.replace(event, terms=self.terms.scan(event.text, self.known_names()))
@@ -282,7 +410,7 @@ class Engine:
             self._publish(event)
             if event.text:
                 who = self.speaker_display(event.speaker_id, event.source)
-                self.suggester.on_final(who, event.text, self.is_me(event.speaker_id))
+                self.suggester.on_final(who, event.text, self.is_me(event.speaker_id, event.source))
 
     # ---- lifecycle -------------------------------------------------------------------
     def start(self) -> None:
@@ -291,14 +419,18 @@ class Engine:
             if self.config.notes.enabled:
                 self.notes = NotesWriter(self.config.notes_path / self.client, self.notes_title, datetime.now(),
                                          meeting=self.meeting)
+                self.notes.kind = self.kind
                 self.subscribe(self.notes)
                 self._publish(Notice("notes", f"Notes auto-save to {self.notes.path}", str(self.notes.path)))
             if self.config.terms.enabled:
                 from .terms import DefinitionLookup, Glossary, TermsService
 
                 glossary = Glossary(self.config.data_path / "glossary.json")
-                lookup = DefinitionLookup(self.config.terms, self.config.cloud, self.claude)
-                self.terms = TermsService(self.config.terms, glossary, lookup, self._publish)
+                lookup = DefinitionLookup(self.config.terms, self.config.cloud, self.claude,
+                                          about=self.config.company.about)
+                me = self.config.suggestions.my_name
+                self.terms = TermsService(self.config.terms, glossary, lookup, self._publish,
+                                          redact=lambda t: self.redactor.redact(t, self.suggester.names, me=me).text)
                 self.redactor.keep = {e.term.lower() for e in glossary.entries.values()}
                 log.info("Glossary: %d terms; definitions via %s", len(glossary.entries),
                          ", ".join(["glossary"] + lookup.providers()))
@@ -312,10 +444,12 @@ class Engine:
             self.runner.load(self._publish)
             if self.notes is not None:
                 self.notes.started = datetime.now()   # caption times count from here
+            if self.record_audio:
+                self.set_recording(True)
             for src, tr in zip(self.sources, self.transcribers):
                 try:
                     tr.start()
-                    src.start(tr.feed)
+                    src.start(self._tap(src.name, tr.feed))
                     self.active_sources.append(src)
                 except Exception as exc:
                     tr.stop()
@@ -337,6 +471,57 @@ class Engine:
             self._publish(Status("error", friendly(exc)))
             self.stop()
 
+    # ---- don't save / screenshots ---------------------------------------------------------
+    def set_off_record(self, on: bool) -> None:
+        """Don't save this meeting: notes and screenshots are deleted, nothing is reviewed."""
+        self.off_record = on
+        if self.notes is not None:
+            self.notes.set_off_record(on)
+        log.info("Off the record: %s", on)
+
+    def screenshot_path(self):
+        if self.notes is None or self.off_record:
+            return None
+        return self.notes.files_dir / f"{datetime.now():%H-%M-%S}.png"
+
+    def add_screenshot(self, path) -> None:
+        if self.notes is not None:
+            self.notes.add_screenshot(datetime.now(), path)
+
+    def delete_meeting(self) -> None:
+        """Delete everything this meeting saved: notes, screenshots, and its audio if recorded."""
+        import shutil
+
+        self.off_record = True
+        if self.notes is not None:
+            self.notes.delete()
+        if self.last_recording is not None:
+            shutil.rmtree(self.last_recording, ignore_errors=True)
+        self.transcript.clear()
+
+    # ---- optional audio recording (testing) --------------------------------------------
+    def _tap(self, name: str, feed):
+        def tapped(block):
+            rec = self.recorder
+            if rec is not None:
+                rec.write(name, block)
+            feed(block)
+        return tapped
+
+    def set_recording(self, on: bool) -> str:
+        """Start or stop keeping this meeting's audio. Returns the folder."""
+        from .recorder import MeetingRecorder
+
+        if on and self.recorder is None:
+            self.recorder = MeetingRecorder(self.config.data_path / "recordings", self.notes_title or "Meeting")
+            log.info("Recording meeting audio to %s", self.recorder.folder)
+        elif not on and self.recorder is not None:
+            rec, self.recorder = self.recorder, None
+            rec.close()
+            self.last_recording = rec.folder
+            return str(rec.folder)
+        return str(self.recorder.folder) if self.recorder else ""
+
     def start_async(self) -> threading.Thread:
         t = threading.Thread(target=self.start, name="engine-start", daemon=True)
         t.start()
@@ -357,6 +542,7 @@ class Engine:
                 log.exception("Could not save voiceprints")
         if self.notes is not None:
             self.notes.close()
+        self.set_recording(False)
         if self._running:
             self._running = False
             self._publish(Status("stopped", "Not listening"))

@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from ..config import Config
-from .meeting import Meeting, Person, detect_client, find_join_url, mark_internal, name_from_email
+from .meeting import Meeting, Person, detect_client, find_join_url, mark_internal, meeting_type, name_from_email
 
 log = logging.getLogger(__name__)
 
@@ -182,6 +182,7 @@ class CalendarService:
         for m in meetings:
             mark_internal(m.attendees, self.config.company)
             m.client = detect_client(m.attendees, self.config.clients, self.config.company)
+            m.kind = meeting_type(m.title, m.client, self.config.meeting_types)
         self.meetings = sorted((m for m in meetings if not m.declined), key=lambda m: m.start)
         self.status = f"Calendar: {len(self.meetings)} meetings, checked {now:%H:%M}"
         return self.meetings

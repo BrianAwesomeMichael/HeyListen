@@ -34,6 +34,8 @@ class Term:
     known: bool
     status: str               # found | looking | missing
     seen: int = 1
+    hidden: bool = False      # closed with ✕ (for now) or marked "not a term"
+    can_retry: bool = False   # a local LLM or Claude can look for another meaning
 
 
 @dataclass(frozen=True)

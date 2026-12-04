@@ -112,8 +112,9 @@ class SessionSpeaker:
     count: int = 1
     name: str | None = None
     status: str = "unknown"   # unknown | tentative | named
-    source: str = ""          # voice | intro | answered | you
+    source: str = ""          # voice | intro | answered | you | mic-you
     voice_checks: int = 0
+    channel: str = ""         # audio source this voice was heard on: mic | system
 
     @property
     def centroid(self) -> np.ndarray:
@@ -139,32 +140,62 @@ class SpeakerTracker:
         self.resolve: Callable[[str], str] = lambda name: name   # engine: heard/saved name -> attendee full name
 
     # ---- identification ---------------------------------------------------
-    def identify(self, audio: np.ndarray, commit: bool) -> int | None:
+    def threshold(self, source: str) -> float:
+        return self.cfg.call_match_threshold if source == "system" else self.cfg.match_threshold
+
+    def me_speaker(self, name: str) -> int:
+        """The fixed speaker for your own mic on a call (no voice matching needed)."""
+        with self._lock:
+            for sp in self.speakers.values():
+                if sp.source == "mic-you":
+                    if sp.name != name:
+                        sp.name = name
+                        self.publish(sp.update_event())
+                    return sp.id
+            sp = SessionSpeaker(id=len(self.speakers) + 1, sum=np.zeros(1, np.float32), name=name,
+                                status="named", source="mic-you", channel="mic")
+            self.speakers[sp.id] = sp
+            self.publish(sp.update_event())
+            return sp.id
+
+    def identify(self, audio: np.ndarray, commit: bool, source: str = "") -> int | None:
         """Speaker id for this audio. commit=True (finished lines) may create a
-        new speaker and teaches the session voice; partial lines only peek."""
+        new speaker and teaches the session voice; partial lines only peek.
+
+        Voices are only compared within one source: the same person sounds very
+        different through the call (compressed) than through the room mic, and
+        that difference used to outweigh the difference between people."""
         if len(audio) < MIN_MATCH_S * SR:
             return None
         emb = self.embedder.embed(audio if commit else audio[-4 * SR:])
+        need = self.threshold(source)
         with self._lock:
             best, best_sim = None, -1.0
             for sp in self.speakers.values():
+                if sp.source == "mic-you" or (source and sp.channel and sp.channel != source):
+                    continue
                 sim = float(sp.centroid @ emb)
                 if sim > best_sim:
                     best, best_sim = sp, sim
-            log.debug("Voice match: best %s sim %.2f (%.1fs)", best and best.label, best_sim, len(audio) / SR)
+            if commit:
+                log.info("Voice [%s] %.1fs: best %s sim %.2f (need %.2f)", source or "?", len(audio) / SR,
+                         best.label if best else "-", best_sim, need)
 
-            if best is not None and best_sim >= self.cfg.match_threshold:
-                if commit:
+            if best is not None and best_sim >= need:
+                # Only clear matches teach the voice, so one voice cannot slowly
+                # turn into an average of everyone and then match them all.
+                if commit and best_sim >= min(need + 0.08, 0.85):
                     if best.count < MAX_CENTROID_COUNT:
                         best.sum += emb
                         best.count += 1
                     else:
                         best.sum = best.sum * (1 - 1 / best.count) + emb
+                if commit:
                     self._check_voicebook(best)
                 return best.id
             if not commit or len(audio) < self.cfg.min_new_speaker_s * SR:
                 return None
-            sp = SessionSpeaker(id=len(self.speakers) + 1, sum=emb.copy())
+            sp = SessionSpeaker(id=len(self.speakers) + 1, sum=emb.copy(), channel=source)
             self.speakers[sp.id] = sp
             if not self._check_voicebook(sp):
                 self.publish(sp.update_event())
@@ -178,7 +209,7 @@ class SpeakerTracker:
         sp.voice_checks += 1
         name, sim = self.voicebook.match(sp.centroid)
         taken = any(o.name == name and o.status == "named" and o is not sp for o in self.speakers.values())
-        if name and sim >= self.cfg.known_threshold and not taken:
+        if name and sim >= max(self.cfg.known_threshold, self.threshold(sp.channel)) and not taken:
             full = self.resolve(name)
             if full != name and self.cfg.remember_voices:
                 # Saved as "Jamie", and today's invite has "Jaymi Lopez": same person, better name.
@@ -205,6 +236,10 @@ class SpeakerTracker:
             if source == "you" and sp.status == "named" and sp.name and name and self.cfg.remember_voices:
                 # The user corrected a confirmed name: it is a spelling fix, not a new person.
                 self.voicebook.rename(sp.name, name)
+            if sp.source == "mic-you":     # your own mic: just a label, no voiceprint to save
+                sp.name = name or "Me"
+                self.publish(sp.update_event())
+                return
             sp.name = name
             sp.status = status if name else "unknown"
             sp.source = source if name else ""

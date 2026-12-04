@@ -170,14 +170,39 @@ class TermCard(QFrame):
         self.known_btn.clicked.connect(lambda: window.engine.set_term_known(self.key, True))
         self.retry_btn = QPushButton("Look up again", objectName="LinkButton")
         self.retry_btn.clicked.connect(lambda: window.engine.look_up(self.title.text()))
+        self.wrong_btn = QPushButton("Wrong? ▾", objectName="LinkButton")
+        self.wrong_btn.setToolTip("Not what it means here? Get the next meaning, or type the right one")
+        self.wrong_btn.clicked.connect(self._wrong_menu)
         row.addWidget(self.known_btn)
         row.addStretch()
         row.addWidget(self.retry_btn)
-        lay.addWidget(self.title)
+        row.addWidget(self.wrong_btn)
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.addWidget(self.title, 1)
+        close = QPushButton("✕", objectName="IconButton")
+        close.setToolTip("Hide for today (it comes back tomorrow). More options under Wrong?")
+        close.clicked.connect(lambda: window.engine.hide_term(self.key, 1))
+        top.addWidget(close, 0, Qt.AlignTop)
+        lay.addLayout(top)
         lay.addWidget(self.definition)
         lay.addWidget(self.source)
         lay.addLayout(row)
+        self.can_retry = term.can_retry
         self.update_term(term)
+
+    def _wrong_menu(self) -> None:
+        w, key = self.window_, self.key
+        menu = QMenu(self)
+        nxt = menu.addAction("Next meaning", lambda: w.engine.wrong_term(key))
+        nxt.setEnabled(self.can_retry)
+        if not self.can_retry:
+            nxt.setToolTip("Needs Claude (Settings > Sign in to Claude)")
+        menu.addAction("I'll type the right meaning…", lambda: w.type_meaning(key, self.title.text()))
+        menu.addSeparator()
+        menu.addAction("Hide for a week", lambda: w.engine.hide_term(key, 7))
+        menu.addAction("Not a term: never show it", lambda: w.engine.ignore_term(key))
+        menu.exec(self.wrong_btn.mapToGlobal(self.wrong_btn.rect().bottomLeft()))
 
     def update_term(self, t: Term) -> None:
         self.title.setText(t.term)
@@ -186,12 +211,12 @@ class TermCard(QFrame):
         elif t.status == "looking":
             self.definition.setText("Looking up…")
         else:
-            self.definition.setText("No definition found yet. Select it in the captions and look it up, "
-                                    "or add it to glossary.json.")
+            self.definition.setText("No meaning found. Use Wrong? ▸ I'll type the right meaning, or ✕ to hide it.")
         src = SOURCE_NAMES.get(t.source, t.source)
         self.source.setText(f"From {src}" if src else "")
         self.source.setVisible(bool(src))
-        self.retry_btn.setVisible(t.status == "missing")
+        self.can_retry = t.can_retry
+        self.retry_btn.setVisible(t.status == "missing" and not t.can_retry)
 
     def flash(self) -> None:
         self.setStyleSheet(f"#TermCard{{border:1px solid {theme.TERM};}}")
@@ -269,8 +294,7 @@ class SuggestionCard(QFrame):
             self.text.setStyleSheet("")
         else:
             if s.status == "off" and "Not signed in" in s.error:
-                msg = ("Suggestions need Claude. Run <b>ant auth login</b> (or set ANTHROPIC_API_KEY), "
-                       "then restart HeyListen.")
+                msg = "Suggestions need Claude: Settings ▸ <b>Sign in to Claude</b>."
             else:
                 msg = html.escape(s.error)
             self.text.setText(msg)
@@ -351,6 +375,11 @@ class MainWindow(QWidget):
         self._drag_from: QPoint | None = None
         self._stick_to_bottom = True
         self._hotkey_ok = False
+        self.view = "full"
+        self._full_size = None
+        self.agenda_panel = None
+        self.watch_clipboard = True      # Win+Shift+S / PrtScn during the meeting -> saved with the notes
+        self._last_clip = None
 
         self.setWindowTitle("HeyListen")
         flags = Qt.FramelessWindowHint | Qt.Window
@@ -367,19 +396,23 @@ class MainWindow(QWidget):
         body = QHBoxLayout()
         body.setSpacing(0)
         if engine.meeting is not None:
-            body.addWidget(AgendaPanel(self))
+            self.agenda_panel = AgendaPanel(self)
+            body.addWidget(self.agenda_panel)
             self.resize(config.ui.width + 280, config.ui.height)
         body.addWidget(self._build_captions(), 1)
         self.terms_panel = self._build_terms()
         self.terms_panel.setVisible(config.ui.show_terms and config.terms.enabled)
         body.addWidget(self.terms_panel)
         root.addLayout(body, 1)
-        root.addWidget(self._build_footer())
+        self.footer = self._build_footer()
+        root.addWidget(self.footer)
 
         self.bridge = EngineBridge()
         self.bridge.event.connect(self.on_event)
         engine.subscribe(self.bridge)
         self.set_status(Status("loading", "Starting…"))
+        QApplication.clipboard().dataChanged.connect(self._clipboard_changed)
+        self.status_extra()
 
     # ---- layout -----------------------------------------------------------------------
     def _build_header(self) -> QWidget:
@@ -409,22 +442,151 @@ class MainWindow(QWidget):
         self.speakers_pill = label("", "Pill")
         self.speakers_pill.setVisible(self.speakers_on)
         self.cloud_pill = label("Claude: …", "Pill")
-        for pill in (self.status_pill, self.speakers_pill, self.cloud_pill):
+        self.flags_pill = label("", "Pill")
+        self.flags_pill.setStyleSheet(f"color:{theme.TERM};")
+        for pill in (self.flags_pill, self.status_pill, self.speakers_pill, self.cloud_pill):
             pill.setFixedHeight(30)
             lay.addWidget(pill, 0, Qt.AlignVCenter)
         self.update_speakers_pill()
 
+        self.view_btn = QPushButton("View ▾", toolTip="Full, captions only, or a small strip")
+        self.view_btn.clicked.connect(self._view_menu)
+        self.more_btn = QPushButton("⋯", toolTip="Screenshot, don't save this meeting, record audio")
+        self.more_btn.setFixedWidth(44)
+        self.more_btn.clicked.connect(self._more_menu)
+        self.end_btn = QPushButton("End meeting", objectName="EndButton",
+                                   toolTip="Stop listening, save the notes, and wrap up (to-dos, how you did)")
+        self.end_btn.clicked.connect(self.close)
+        for b in (self.view_btn, self.more_btn, self.end_btn):
+            lay.addWidget(b, 0, Qt.AlignVCenter)
         self.pin_btn = QPushButton("📌", objectName="IconButton", checkable=True, toolTip="Keep on top")
         self.pin_btn.setChecked(self.config.ui.always_on_top)
         self.pin_btn.toggled.connect(self.set_on_top)
-        min_btn = QPushButton("–", objectName="IconButton", toolTip="Minimize")
+        min_btn = QPushButton("–", objectName="IconButton", toolTip="Minimize (keeps listening)")
         min_btn.clicked.connect(self.showMinimized)
-        close_btn = QPushButton("✕", objectName="IconButton", toolTip="Stop and close (notes are saved)")
-        close_btn.clicked.connect(self.close)
-        for b in (self.pin_btn, min_btn, close_btn):
+        for b in (self.pin_btn, min_btn):
             lay.addWidget(b)
         self._header = header
         return header
+
+    # ---- views and the ⋯ menu ---------------------------------------------------------------
+    def _view_menu(self) -> None:
+        menu = QMenu(self)
+        for key, text in (("full", "Full: agenda, captions, terms"), ("captions", "Captions only"),
+                          ("compact", "Compact strip: last few lines")):
+            a = menu.addAction(text, lambda k=key: self.set_view(k))
+            a.setCheckable(True)
+            a.setChecked(self.view == key)
+        menu.exec(self.view_btn.mapToGlobal(self.view_btn.rect().bottomLeft()))
+
+    def set_view(self, view: str) -> None:
+        if self.view == "full":
+            self._full_size = self.size()
+        self.view = view
+        full = view == "full"
+        if self.agenda_panel is not None:
+            self.agenda_panel.setVisible(full)
+        self.terms_panel.setVisible(full and self.config.terms.enabled)
+        self.footer.setVisible(view != "compact")
+        self.subtitle.setVisible(view != "compact")
+        self.suggest_btn.setVisible(view != "compact" and self.config.suggestions.enabled)
+        self.section_label.setVisible(view != "compact")
+        self._apply_compact()
+        if view == "compact":
+            self.resize(760, 300)
+        elif view == "captions":
+            self.resize(820, self.height() if self.height() > 400 else 560)
+        elif self._full_size is not None:
+            self.resize(self._full_size)
+
+    def _apply_compact(self) -> None:
+        rows = list(self.rows.values())
+        keep = 3 if self.view == "compact" else len(rows)
+        for i, r in enumerate(rows):
+            r.setVisible(i >= len(rows) - keep)
+
+    def _more_menu(self) -> None:
+        menu = QMenu(self)
+        menu.addAction("Take a screenshot (saved with the notes)", self.take_screenshot)
+        a = menu.addAction("Save screenshots I copy (Win+Shift+S)")
+        a.setCheckable(True)
+        a.setChecked(self.watch_clipboard)
+        a.toggled.connect(lambda on: setattr(self, "watch_clipboard", on))
+        menu.addSeparator()
+        off = menu.addAction("Don't save this meeting")
+        off.setCheckable(True)
+        off.setChecked(self.engine.off_record)
+        off.setToolTip("Notes and screenshots are deleted and no review is made. Captions still show.")
+        off.toggled.connect(self.set_off_record)
+        rec = menu.addAction("Record audio for testing")
+        rec.setCheckable(True)
+        rec.setChecked(self.engine.recorder is not None)
+        rec.toggled.connect(self.set_recording)
+        menu.exec(self.more_btn.mapToGlobal(self.more_btn.rect().bottomLeft()))
+
+    def set_off_record(self, on: bool) -> None:
+        self.engine.set_off_record(on)
+        if on:
+            self.notes_label.setText("Not saving this meeting (notes and screenshots deleted)")
+        else:
+            self.notes_label.setText(f"Notes auto-save to {self.notes_path}" if self.notes_path else "Notes: saving")
+        self.status_extra()
+
+    def set_recording(self, on: bool) -> None:
+        folder = self.engine.set_recording(on)
+        self.status_extra()
+        if not on and folder:
+            self.subtitle.setText(f"Audio saved for testing: {folder}")
+
+    def status_extra(self) -> None:
+        bits = []
+        if self.engine.off_record:
+            bits.append("NOT SAVING")
+        if self.engine.recorder is not None:
+            bits.append("● REC (test)")
+        self.flags_pill.setText("  ·  ".join(bits))
+        self.flags_pill.setVisible(bool(bits))
+
+    # ---- screenshots -------------------------------------------------------------------------
+    def take_screenshot(self) -> None:
+        """Hide this window for a moment and capture the screen it is on."""
+        self.setWindowOpacity(0.0)
+        QTimer.singleShot(250, self._grab_screen)
+
+    def _grab_screen(self) -> None:
+        try:
+            screen = self.screen() or QApplication.primaryScreen()
+            pix = screen.grabWindow(0)
+        finally:
+            self.setWindowOpacity(1.0)
+        self.save_shot(pix.toImage(), "Screenshot")
+
+    def _clipboard_changed(self) -> None:
+        if not self.watch_clipboard:
+            return
+        md = QApplication.clipboard().mimeData()
+        if md is None or not md.hasImage():
+            return
+        img = QApplication.clipboard().image()
+        if img.isNull():
+            return
+        key = img.cacheKey()
+        if key == self._last_clip:
+            return
+        self._last_clip = key
+        self.save_shot(img, "Copied screenshot")
+
+    def save_shot(self, img, what: str) -> None:
+        path = self.engine.screenshot_path()
+        if path is None:
+            self.subtitle.setText("Screenshot not saved: notes are off for this meeting")
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if img.save(str(path), "PNG"):
+            self.engine.add_screenshot(path)
+            self.subtitle.setText(f"{what} saved with the notes ({path.name})")
+        else:
+            self.subtitle.setText("Could not save the screenshot")
 
     def _build_captions(self) -> QWidget:
         col = QWidget()
@@ -432,7 +594,8 @@ class MainWindow(QWidget):
         lay.setContentsMargins(24, 16, 16, 14)
         lay.setSpacing(12)
         top = QHBoxLayout()
-        top.addWidget(label("LIVE CAPTIONS", "SectionLabel"))
+        self.section_label = label("LIVE CAPTIONS", "SectionLabel")
+        top.addWidget(self.section_label)
         top.addStretch()
         self.suggest_btn = QPushButton("Suggest a reply", toolTip="Ask Claude about the last minute (Ctrl+Shift+Space)")
         self.suggest_btn.clicked.connect(lambda: self.engine.suggest("reply", "Asked by you"))
@@ -598,6 +761,8 @@ class MainWindow(QWidget):
             row = CaptionRow(cap, self)
             self.rows[cap.id] = row
             self.rows_layout.insertWidget(self.rows_layout.count() - 1, row)
+            if self.view == "compact":
+                self._apply_compact()
         else:
             row.update_caption(cap)
         if cap.final and cap.latency_ms is not None:
@@ -636,9 +801,31 @@ class MainWindow(QWidget):
             self.engine.rename_speaker(speaker_id, dlg.textValue())
 
     # ---- terms --------------------------------------------------------------------------
+    def type_meaning(self, key: str, term: str) -> None:
+        current = self.terms.get(key)
+        dlg = QInputDialog(self)
+        dlg.setWindowTitle(f"What does {term} mean?")
+        dlg.setLabelText(f"What {term} means for you (used from now on):")
+        dlg.setTextValue(current.definition if current and current.source == "yours" and current.definition else "")
+        dlg.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        dlg.resize(480, 120)
+        if dlg.exec() and dlg.textValue().strip():
+            self.engine.set_term_definition(key, dlg.textValue())
+
     def show_term_event(self, t: Term) -> None:
         was_known = t.key in self.known_keys
         self.terms[t.key] = t
+        if t.hidden:
+            for store in (self.term_cards, self.known_rows):
+                w = store.pop(t.key, None)
+                if w:
+                    w.deleteLater()
+            self.known_keys.add(t.key)      # no underline in the captions either
+            for r in self.rows.values():
+                if any(k == t.key for _, k in r.caption.terms):
+                    r.render_text()
+            self.update_terms_header()
+            return
         if t.known:
             self.known_keys.add(t.key)
             card = self.term_cards.pop(t.key, None)
@@ -757,6 +944,10 @@ class MainWindow(QWidget):
 
     def closeEvent(self, e):
         self.unregister_hotkey()
+        try:
+            QApplication.clipboard().dataChanged.disconnect(self._clipboard_changed)
+        except (RuntimeError, TypeError):
+            pass
         threading.Thread(target=self.engine.stop, name="engine-stop", daemon=False).start()
         super().closeEvent(e)
         if self.on_closed is not None:

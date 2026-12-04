@@ -76,6 +76,8 @@ class Suggester:
         self.knowledge = None          # Knowledge: your reference documents
         self.knowledge_chars = 3000
         self.last_sources: list[str] = []   # reference files used in the last suggestion
+        self.history: list[dict] = []       # suggestions given this meeting, for feedback afterwards
+        self.feedback = None                # SuggestionFeedback: your past ratings, used to do better
         self._ids = itertools.count(1)
         self._last_auto = 0.0
         self._last_text = ""
@@ -141,6 +143,10 @@ class Suggester:
             red = self.redactor.redact(line.text, names, me=me)
             restore.people.update(red.people)
             out.append(f"{who}: {red.text}")
+        if self.feedback is not None:
+            block = self.feedback.prompt_block(lambda t: self.redactor.redact(t, names, me=me).text)
+            if block:
+                context.append(block)
         prev = self.redactor.redact(self._last_text, names, me=me)
         restore.people.update(prev.people)
         restore.people.pop("Me", None)   # never turn "Me" in a reply into your name
@@ -172,6 +178,9 @@ class Suggester:
                 text = red.restore(self.claude.complete(SYSTEM, prompt, max_tokens=2000))
                 log.info("Suggestion in %.1f s", time.perf_counter() - t0)
                 self._last_text = text
+                heard = [f"{l.speaker}: {l.text}" for l in self.recent_lines()[-4:]]
+                self.history.append({"id": sid, "mode": mode, "reason": reason, "text": text, "heard": heard,
+                                     "at": time.strftime("%H:%M:%S")})
                 used = f" · used {', '.join(self.last_sources)}" if self.last_sources else ""
                 self.publish(Suggestion(sid, "ready", text=text, mode=mode, reason=reason + used))
             except Exception as exc:
