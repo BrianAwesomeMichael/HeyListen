@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "heylisten"
+version = "0.1.0"
+description = "Local-first meeting companion: live captions, speaker names, terms to know, notes."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "faster-whisper>=1.1",
+    "numpy",
+    "sounddevice>=0.4.6",
+    "PySide6>=6.6",
+    "sherpa-onnx>=1.10",  # speaker embeddings (voice recognition), CPU
+    # CUDA runtime libraries for faster-whisper (CTranslate2) on NVIDIA GPUs.
+    "nvidia-cublas-cu12; sys_platform != 'darwin'",
+    "nvidia-cudnn-cu12>=9,<10; sys_platform != 'darwin'",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[project.scripts]
+heylisten = "heylisten.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["heylisten*"]

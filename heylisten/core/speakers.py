@@ -1,0 +1,235 @@
+"""Who is speaking: voice embeddings, per-session clustering, and a saved
+voice book so named people are recognized in later meetings.
+
+Embeddings come from a small ONNX speaker model (WeSpeaker ResNet34) run on
+the CPU through sherpa-onnx. Voiceprints are stored only on this machine.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+import time
+import urllib.request
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+import numpy as np
+
+from ..config import SpeakersConfig
+from .events import SpeakerUpdate
+
+log = logging.getLogger(__name__)
+
+SR = 16_000
+MODEL_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/{name}.onnx"
+MIN_MATCH_S = 0.8        # shorter audio is not identified at all
+MAX_CENTROID_COUNT = 40  # keeps the session voice adapting slowly
+MAX_SAVED_PER_PERSON = 20
+
+
+def _unit(v: np.ndarray) -> np.ndarray:
+    n = np.linalg.norm(v)
+    return v / n if n > 0 else v
+
+
+class Embedder:
+    def __init__(self, model_name: str, models_dir: Path):
+        import sherpa_onnx
+
+        path = models_dir / f"{model_name}.onnx"
+        if not path.exists():
+            models_dir.mkdir(parents=True, exist_ok=True)
+            url = MODEL_URL.format(name=model_name)
+            log.info("Downloading speaker model %s", url)
+            tmp = path.with_suffix(".part")
+            urllib.request.urlretrieve(url, tmp)
+            tmp.replace(path)
+        cfg = sherpa_onnx.SpeakerEmbeddingExtractorConfig(model=str(path), num_threads=2, provider="cpu")
+        self._ex = sherpa_onnx.SpeakerEmbeddingExtractor(cfg)
+        self._lock = threading.Lock()
+
+    def embed(self, audio: np.ndarray) -> np.ndarray:
+        with self._lock:
+            s = self._ex.create_stream()
+            s.accept_waveform(SR, audio)
+            s.input_finished()
+            return _unit(np.asarray(self._ex.compute(s), dtype=np.float32))
+
+
+class VoiceBook:
+    """Named voiceprints saved between meetings (voices.json)."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.people: dict[str, list[np.ndarray]] = {}
+        if path.exists():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            for name, person in data.get("people", {}).items():
+                self.people[name] = [np.asarray(e, np.float32) for e in person.get("embeddings", [])]
+
+    def names(self) -> list[str]:
+        return sorted(self.people)
+
+    def match(self, emb: np.ndarray) -> tuple[str | None, float]:
+        best, best_sim = None, -1.0
+        for name, embs in self.people.items():
+            if embs:
+                sim = float(_unit(np.mean(embs, axis=0)) @ emb)
+                if sim > best_sim:
+                    best, best_sim = name, sim
+        return best, best_sim
+
+    def add(self, name: str, emb: np.ndarray) -> None:
+        embs = self.people.setdefault(name, [])
+        embs.append(_unit(emb))
+        del embs[:-MAX_SAVED_PER_PERSON]
+        self.save()
+
+    def rename(self, old: str, new: str) -> None:
+        """Fix a name's spelling ("Jamie" -> "Jaymi"), keeping its voiceprints."""
+        if old in self.people and old != new:
+            self.people.setdefault(new, []).extend(self.people.pop(old))
+            del self.people[new][:-MAX_SAVED_PER_PERSON]
+            self.save()
+
+    def save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        data = {"people": {n: {"embeddings": [[round(float(x), 5) for x in e] for e in embs],
+                                "updated": time.strftime("%Y-%m-%d")}
+                           for n, embs in self.people.items()}}
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data), encoding="utf-8")
+        tmp.replace(self.path)
+
+
+@dataclass
+class SessionSpeaker:
+    id: int
+    sum: np.ndarray        # sum of unit embeddings
+    count: int = 1
+    name: str | None = None
+    status: str = "unknown"   # unknown | tentative | named
+    source: str = ""          # voice | intro | answered | you
+    voice_checks: int = 0
+
+    @property
+    def centroid(self) -> np.ndarray:
+        return _unit(self.sum)
+
+    @property
+    def label(self) -> str:
+        return f"Speaker {self.id}"
+
+    def update_event(self) -> SpeakerUpdate:
+        return SpeakerUpdate(self.id, self.label, self.name, self.status, self.source)
+
+
+class SpeakerTracker:
+    def __init__(self, cfg: SpeakersConfig, embedder: Embedder, voicebook: VoiceBook,
+                 publish: Callable[[SpeakerUpdate], None]):
+        self.cfg = cfg
+        self.embedder = embedder
+        self.voicebook = voicebook
+        self.publish = publish
+        self.speakers: dict[int, SessionSpeaker] = {}
+        self._lock = threading.RLock()
+
+    # ---- identification ---------------------------------------------------
+    def identify(self, audio: np.ndarray, commit: bool) -> int | None:
+        """Speaker id for this audio. commit=True (finished lines) may create a
+        new speaker and teaches the session voice; partial lines only peek."""
+        if len(audio) < MIN_MATCH_S * SR:
+            return None
+        emb = self.embedder.embed(audio if commit else audio[-4 * SR:])
+        with self._lock:
+            best, best_sim = None, -1.0
+            for sp in self.speakers.values():
+                sim = float(sp.centroid @ emb)
+                if sim > best_sim:
+                    best, best_sim = sp, sim
+            log.debug("Voice match: best %s sim %.2f (%.1fs)", best and best.label, best_sim, len(audio) / SR)
+
+            if best is not None and best_sim >= self.cfg.match_threshold:
+                if commit:
+                    if best.count < MAX_CENTROID_COUNT:
+                        best.sum += emb
+                        best.count += 1
+                    else:
+                        best.sum = best.sum * (1 - 1 / best.count) + emb
+                    self._check_voicebook(best)
+                return best.id
+            if not commit or len(audio) < self.cfg.min_new_speaker_s * SR:
+                return None
+            sp = SessionSpeaker(id=len(self.speakers) + 1, sum=emb.copy())
+            self.speakers[sp.id] = sp
+            if not self._check_voicebook(sp):
+                self.publish(sp.update_event())
+            return sp.id
+
+    def _check_voicebook(self, sp: SessionSpeaker) -> bool:
+        """Recognize a saved voice. Checked for the first few lines of a speaker,
+        while the session voice is still settling."""
+        if sp.status == "named" or sp.voice_checks >= 5 or not self.voicebook.people:
+            return False
+        sp.voice_checks += 1
+        name, sim = self.voicebook.match(sp.centroid)
+        taken = any(o.name == name and o.status == "named" and o is not sp for o in self.speakers.values())
+        if name and sim >= self.cfg.known_threshold and not taken:
+            log.info("%s recognized as %s (sim %.2f)", sp.label, name, sim)
+            sp.name, sp.status, sp.source = name, "named", "voice"
+            self.publish(sp.update_event())
+            return True
+        return False
+
+    # ---- naming -------------------------------------------------------------
+    def name_of(self, sid: int | None) -> str | None:
+        sp = self.speakers.get(sid) if sid is not None else None
+        return sp.name if sp and sp.status == "named" else None
+
+    def set_name(self, sid: int, name: str | None, status: str = "named", source: str = "you") -> None:
+        with self._lock:
+            sp = self.speakers.get(sid)
+            if sp is None:
+                return
+            name = (name or "").strip() or None
+            if source == "you" and sp.status == "named" and sp.name and name and self.cfg.remember_voices:
+                # The user corrected a confirmed name: it is a spelling fix, not a new person.
+                self.voicebook.rename(sp.name, name)
+            sp.name = name
+            sp.status = status if name else "unknown"
+            sp.source = source if name else ""
+            if name and status == "named" and self.cfg.remember_voices:
+                self.voicebook.add(name, sp.centroid)
+            self.publish(sp.update_event())
+
+    def apply_guess(self, sid: int, name: str, confirmed: bool) -> None:
+        with self._lock:
+            sp = self.speakers.get(sid)
+            if sp is None or sp.status == "named":
+                return  # a confirmed name (yours, an intro, or a known voice) always wins
+            if confirmed:
+                self.set_name(sid, name, "named", "intro")
+            elif any(o.name == name and o.status == "named" for o in self.speakers.values()):
+                return  # that person is already someone else in this meeting
+            elif sp.status == "tentative" and sp.name == name:
+                self.set_name(sid, name, "named", "answered")  # second time: confirmed
+            else:
+                self.set_name(sid, name, "tentative", "answered")
+
+    def known_names(self) -> list[str]:
+        with self._lock:
+            names = set(self.voicebook.names())
+            names.update(sp.name for sp in self.speakers.values() if sp.name)
+        return sorted(names)
+
+    def finish_session(self) -> None:
+        """Save the best voiceprint of everyone named in this meeting."""
+        if not self.cfg.remember_voices:
+            return
+        with self._lock:
+            for sp in self.speakers.values():
+                if sp.status == "named" and sp.name and sp.count >= 3:
+                    self.voicebook.add(sp.name, sp.centroid)

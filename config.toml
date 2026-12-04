@@ -1,0 +1,41 @@
+# HeyListen settings. Per-machine overrides go in config.local.toml (gitignored),
+# which uses the same sections and wins over this file.
+
+# Private local data (voiceprints, models). Empty = %LOCALAPPDATA%\HeyListen on
+# Windows, ~/Library/Application Support/HeyListen on macOS. Keep it out of
+# Dropbox/OneDrive: voiceprints are biometric data.
+data_dir = ""
+
+[audio]
+# Microphone: leave empty for the system default, or give a device index or
+# part of its name. Run `python -m heylisten --list-devices` to see them.
+mic_device = ""
+
+[stt]
+# large-v3-turbo on the desktop GPU; the cpu_model is used if CUDA is unavailable.
+model = "large-v3-turbo"
+cpu_model = "small"
+device = "auto"        # auto | cuda | cpu
+compute_type = "auto"  # auto = float16 on cuda, int8 on cpu
+language = ""          # empty = detect per utterance (needed for translation later)
+beam_size = 1
+
+[segmenter]
+live_partials = true      # show words while the person is still talking
+split_sentences = true    # start a new line when a sentence ends, even without a pause
+partial_interval_s = 0.5  # how often the in-progress line is re-transcribed
+end_silence_s = 0.6       # a pause this long always ends the line
+max_utterance_s = 15.0    # force a break in long monologues
+
+[speakers]
+enabled = true
+auto_name = true          # "I'm Jaymi" names the voice; "Hey Jaymi" + a reply gives a guess ("Jaymi?")
+remember_voices = true    # save voiceprints of named people so they are recognized next time
+match_threshold = 0.6     # voice similarity to count as the same person in this meeting (0-1)
+known_threshold = 0.6     # similarity to recognize a saved person
+min_new_speaker_s = 1.2   # shorter lines never start a new speaker
+
+[ui]
+always_on_top = true
+width = 760
+height = 460

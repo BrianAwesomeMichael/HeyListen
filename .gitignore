@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+
+# Local data: voice embeddings, glossary state, transcripts. Never commit.
+data/
+*.wav
+*.flac
+*.mp3
+
+# Secrets and per-machine overrides
+.env
+config.local.toml
+
+# Editors
+.vscode/
+.idea/
