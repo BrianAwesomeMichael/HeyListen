@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -146,13 +147,29 @@ class NotesWriter:
             empty = not self.lines
         if empty:
             return   # do not create a file for a meeting where nothing was said
+        text = self.render()
+        tmp = self.path.with_suffix(".md.tmp")
         try:
             self.folder.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".md.tmp")
-            tmp.write_text(self.render(), encoding="utf-8")
-            tmp.replace(self.path)
+            tmp.write_text(text, encoding="utf-8")
         except OSError:
             log.exception("Could not save notes to %s", self.path)
+            return
+        # Dropbox (or an editor) can hold the file for a moment while it syncs: retry, then write in place.
+        for attempt in range(5):
+            try:
+                tmp.replace(self.path)
+                return
+            except PermissionError:
+                time.sleep(0.2 * (attempt + 1))
+            except OSError:
+                break
+        try:
+            self.path.write_text(text, encoding="utf-8")
+            tmp.unlink(missing_ok=True)
+        except OSError as exc:
+            log.warning("Could not save notes to %s (will retry on the next line): %s", self.path, exc)
+            self._schedule()
 
     def close(self) -> None:
         with self._lock:

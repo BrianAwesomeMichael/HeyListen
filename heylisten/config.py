@@ -241,8 +241,11 @@ def load_config(path: Path | None = None) -> Config:
                 log.warning("Unknown config section [%s] ignored", section)
                 continue
             _apply(target, values, section)
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        from .core.credentials import load_into_env
+        load_into_env()                       # key saved by Settings > Sign in to Claude
     if cfg.cloud.api_key and not os.environ.get("ANTHROPIC_API_KEY"):
-        os.environ["ANTHROPIC_API_KEY"] = cfg.cloud.api_key   # the SDK reads it from here
+        os.environ["ANTHROPIC_API_KEY"] = cfg.cloud.api_key   # older setups kept it in the file
     return cfg
 
 

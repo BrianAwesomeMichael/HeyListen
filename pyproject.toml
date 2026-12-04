@@ -16,6 +16,7 @@ dependencies = [
     "sherpa-onnx>=1.10",  # speaker embeddings (voice recognition), CPU
     "soundcard>=0.4.3; sys_platform == 'win32'",  # system audio (WASAPI loopback)
     "wordfreq>=3.0",      # spotting uncommon words for the terms panel
+    "keyring>=24",        # Claude key in Windows Credential Manager, not in a file
     "anthropic>=2.0",     # suggested replies (optional at runtime: needs sign-in)
     "icalendar>=6.0",     # Google Calendar via its secret iCal address
     "recurring-ical-events>=3.0",

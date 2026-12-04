@@ -48,7 +48,10 @@ class IcsCalendar:
         import icalendar
         import recurring_ical_events
 
-        cal = icalendar.Calendar.from_ical(self._read())
+        data = self._read()
+        if not data.lstrip().startswith(b"BEGIN:VCALENDAR"):
+            raise ValueError("Not an iCal calendar (got a web page or something else)")
+        cal = icalendar.Calendar.from_ical(data)
         owner = str(cal.get("X-WR-CALNAME", "")).lower()   # Google puts the account email here
         out = []
         for ev in recurring_ical_events.of(cal).between(start.astimezone(), end.astimezone()):
@@ -173,8 +176,8 @@ class CalendarService:
         try:
             meetings = self.source.fetch(now - timedelta(hours=2), now + timedelta(hours=self.config.calendar.lookahead_hours))
         except Exception as exc:
-            log.warning("Calendar refresh failed: %s", exc)
-            self.status = f"Calendar error: {exc}"
+            from .errors import report
+            self.status = "Calendar error: " + report(log, exc, "calendar", "Calendar refresh")
             return self.meetings
         for m in meetings:
             mark_internal(m.attendees, self.config.company)

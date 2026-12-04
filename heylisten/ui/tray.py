@@ -432,6 +432,8 @@ class TrayApp(QObject):
             self.reload_config()
             self.tray.showMessage("Settings saved", self.calendar.status if self.calendar.configured
                                   else "Calendar not connected", QSystemTrayIcon.Information, 4000)
+        elif self.home is not None:
+            self.home.refresh()   # e.g. signed in to Claude, then cancelled the rest
 
     def quit(self) -> None:
         if self.window is not None:

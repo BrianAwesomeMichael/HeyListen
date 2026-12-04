@@ -150,8 +150,8 @@ class ReviewWindow(QWidget):
                 r = review_meeting(lines, engine.meeting, engine.claude, history, cfg.coach, engine.redactor,
                                    names, cfg.suggestions.my_name or me, title=title)
             except Exception as exc:
-                log.exception("Review failed")
-                r = Review(when="", title=title, error=str(exc))
+                from ..core.errors import report
+                r = Review(when="", title=title, error=report(log, exc, context="Review"))
             self._done.done.emit(r)
 
         threading.Thread(target=work, name="coach", daemon=True).start()

@@ -584,7 +584,7 @@ class MainWindow(QWidget):
             self.update_stats()
         elif st.state == "error":
             self.status_pill.setToolTip(st.message)
-            self.subtitle.setText("See the console for details")
+            self.subtitle.setText("Details are in heylisten.log in the HeyListen data folder")
 
     def show_caption(self, cap: Caption) -> None:
         row = self.rows.get(cap.id)

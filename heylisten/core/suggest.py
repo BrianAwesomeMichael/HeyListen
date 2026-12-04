@@ -175,8 +175,9 @@ class Suggester:
                 used = f" · used {', '.join(self.last_sources)}" if self.last_sources else ""
                 self.publish(Suggestion(sid, "ready", text=text, mode=mode, reason=reason + used))
             except Exception as exc:
-                log.warning("Suggestion failed: %s", exc)
-                self.publish(Suggestion(sid, "error", mode=mode, reason=reason, error=str(exc)))
+                from .errors import report
+                self.publish(Suggestion(sid, "error", mode=mode, reason=reason,
+                                        error=report(log, exc, context="Suggestion")))
             finally:
                 self._busy = False
 

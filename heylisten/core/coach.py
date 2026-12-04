@@ -306,8 +306,8 @@ def review_meeting(lines: list[TLine], meeting, claude, history: CoachHistory, c
             r.score, r.headline = parse_score(r.text)
             r.goals = parse_goals(r.text)
         except Exception as exc:
-            log.warning("Coach review failed: %s", exc)
-            r.error = str(exc)
+            from .errors import report
+            r.error = report(log, exc, context="Performance review")
     else:
         r.error = why
     if not r.goals:

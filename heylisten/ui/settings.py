@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
     QScrollArea, QVBoxLayout, QWidget,
@@ -15,10 +17,13 @@ from PySide6.QtWidgets import (
 
 from .. import startup
 from ..config import Config, dropbox_folder, documents_folder, save_local_settings
+from ..core.credentials import KEYS_URL, check_key, delete_key, get_key, mask, set_key
 from ..core.llm import Claude
 from . import theme
 
-COACH_MODES = [("auto", "Review me automatically"), ("ask", "Ask me first"), ("off", "Never")]
+log = logging.getLogger(__name__)
+
+COACH_MODES =[("auto", "Review me automatically"), ("ask", "Ask me first"), ("off", "Never")]
 
 
 class _Result(QObject):
@@ -37,6 +42,77 @@ def _help(text: str) -> QLabel:
     lab.setTextInteractionFlags(Qt.TextBrowserInteraction)
     lab.setOpenExternalLinks(True)
     return lab
+
+
+class ClaudeSignIn(QDialog):
+    """Sign in without a command line: open the Console, create a key, paste it, done."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Sign in to Claude")
+        self.setStyleSheet(theme.STYLESHEET)
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        self.setMinimumWidth(560)
+        self._result = _Result()
+        self._result.done.connect(self._checked)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(24, 20, 24, 18)
+        lay.setSpacing(10)
+        lay.addWidget(QLabel("Sign in to Claude", objectName="Heading"))
+        lay.addWidget(_help(
+            "HeyListen talks to Claude with a key from your Claude Console account (separate from a claude.ai "
+            "subscription; usage is billed there, usually cents per meeting)."))
+        lay.addWidget(_section("1.  GET A KEY"))
+        lay.addWidget(_help("Sign in (or create an account), click <b>Create Key</b>, name it <i>HeyListen</i>, "
+                            "and copy it."))
+        open_btn = QPushButton("Open the Claude Console in my browser")
+        open_btn.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(KEYS_URL)))
+        lay.addWidget(open_btn, 0, Qt.AlignLeft)
+        lay.addWidget(_section("2.  PASTE IT HERE"))
+        self.key = QLineEdit(placeholderText="sk-ant-…")
+        self.key.setEchoMode(QLineEdit.Password)
+        self.key.textChanged.connect(lambda: self.status.setText(""))
+        lay.addWidget(self.key)
+        self.status = _help("")
+        lay.addWidget(self.status)
+        lay.addWidget(_help("The key is stored in Windows Credential Manager on this PC, not in a file."))
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        cancel = QPushButton("Cancel")
+        cancel.clicked.connect(self.reject)
+        self.ok = QPushButton("Connect", objectName="PrimaryButton")
+        self.ok.clicked.connect(self._check)
+        self.ok.setDefault(True)
+        buttons.addWidget(cancel)
+        buttons.addWidget(self.ok)
+        lay.addLayout(buttons)
+
+    def _check(self) -> None:
+        key = "".join(self.key.text().split())
+        if not key:
+            self.status.setText("Paste the key first.")
+            return
+        self.ok.setEnabled(False)
+        self.status.setStyleSheet("")
+        self.status.setText("Checking with Claude…")
+        def work():
+            ok, text = check_key(key)
+            self._result.done.emit(text, ok)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _checked(self, text: str, ok: bool) -> None:
+        self.ok.setEnabled(True)
+        if ok:
+            key = "".join(self.key.text().split())
+            stored = set_key(key)
+            if not stored:
+                self.status.setText("Connected, but this PC has no password store: you'll need to sign in "
+                                    "again next time.")
+            self.accept()
+            return
+        self.status.setText("✗ " + text)
+        self.status.setStyleSheet(f"color:{theme.ERROR};")
 
 
 class SettingsDialog(QDialog):
@@ -67,8 +143,9 @@ class SettingsDialog(QDialog):
         lay.addWidget(_help(
             "In Google Calendar (on the web): click ⚙ → <b>Settings</b> → click your calendar under "
             "<i>Settings for my calendars</i> → <b>Integrate calendar</b> → copy <b>Secret address in iCal "
-            "format</b> and paste it here. Anyone with this address can read your calendar, so it is stored "
-            "only in your private settings file."))
+            "format</b> and paste it here.<br>This does <b>not</b> make your calendar public: it is an unlisted "
+            "private link that only works for whoever has it. It is kept only on this PC, in your private settings "
+            "file, and you can reset it on that same Google page at any time."))
         row = QHBoxLayout()
         self.ics = QLineEdit(cal.ics_url, placeholderText="https://calendar.google.com/calendar/ical/…/basic.ics")
         self.ics.setEchoMode(QLineEdit.Password)
@@ -103,18 +180,17 @@ class SettingsDialog(QDialog):
         lay.addWidget(_help("Used to tell when a question is aimed at you, and which voice is you in reviews."))
 
         lay.addWidget(_section("CLAUDE (SUGGESTED REPLIES AND PERFORMANCE REVIEWS)"))
-        ok, why = Claude(config.cloud).available()
-        self.claude_status = _help(("✓ " if ok else "✗ ") + why)
-        lay.addWidget(self.claude_status)
         row = QHBoxLayout()
-        self.api_key = QLineEdit(config.cloud.api_key, placeholderText="sk-ant-…  (leave empty if you used ant auth login)")
-        self.api_key.setEchoMode(QLineEdit.Password)
-        row.addWidget(self.api_key, 1)
+        self.claude_status = _help("")
+        row.addWidget(self.claude_status, 1)
+        self.sign_in = QPushButton("Sign in to Claude…")
+        self.sign_in.clicked.connect(self._sign_in)
+        self.sign_out = QPushButton("Sign out")
+        self.sign_out.clicked.connect(self._sign_out)
+        row.addWidget(self.sign_in)
+        row.addWidget(self.sign_out)
         lay.addLayout(row)
-        lay.addWidget(_help(
-            'Sign in with the <code>ant</code> command line tool (<code>ant auth login</code>), or paste an API key '
-            'from <a href="https://console.anthropic.com/settings/keys" style="color:#9DBBF5">the Claude Console</a>. '
-            "A pasted key is kept in your private settings file."))
+        self._update_claude()
         form = QFormLayout()
         self.coach = QComboBox()
         for key, text in COACH_MODES:
@@ -152,9 +228,31 @@ class SettingsDialog(QDialog):
         buttons.addWidget(save)
         outer.addLayout(buttons)
 
-        target = {"calendar": self.ics, "name": self.my_name, "claude": self.api_key}.get(focus)
+        target = {"calendar": self.ics, "name": self.my_name}.get(focus)
         if target is not None:
             target.setFocus()
+        if focus == "claude" and not Claude(config.cloud).available()[0]:
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(0, self._sign_in)
+
+    # ---- Claude ------------------------------------------------------------------------
+    def _update_claude(self) -> None:
+        ok, why = Claude(self.config.cloud).available()
+        saved = get_key()
+        if ok and saved and os.environ.get("ANTHROPIC_API_KEY") == saved:
+            why = f"Signed in with key {mask(saved)}"
+        self.claude_status.setText(("✓ " if ok else "✗ ") + why.split(" (Settings")[0])
+        self.claude_status.setStyleSheet(f"color:{theme.ACCENT_TEXT if ok else theme.TEXT_MUTED};")
+        self.sign_in.setText("Change key…" if saved else "Sign in to Claude…")
+        self.sign_out.setVisible(bool(saved))
+
+    def _sign_in(self) -> None:
+        if ClaudeSignIn(self).exec():
+            self._update_claude()
+
+    def _sign_out(self) -> None:
+        delete_key()
+        self._update_claude()
 
     # ---- actions -----------------------------------------------------------------------
     def _browse(self) -> None:
@@ -180,7 +278,8 @@ class SettingsDialog(QDialog):
                 self._result.done.emit(f"✓ Works: {len(meetings)} meeting(s) in the next {hours:.0f} hours"
                                        + (f": {names}" if names else ""), True)
             except Exception as exc:
-                self._result.done.emit(f"✗ Could not read it: {exc}", False)
+                from ..core.errors import report
+                self._result.done.emit("✗ " + report(log, exc, "calendar", "Calendar test"), False)
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -199,26 +298,21 @@ class SettingsDialog(QDialog):
             return
         notes = self.notes.text().strip()
         notes_value = "" if not notes or Path(notes) == self.default_notes else notes
-        key = self.api_key.text().strip()
         updates = {
             "calendar": {"ics_url": self.ics.text().strip(), "remind_minutes": remind or [10, 5, 1],
                          "auto_listen": self.auto_listen.isChecked()},
             "suggestions": {"my_name": self.my_name.text().strip()},
-            "cloud": {"api_key": key},
             "coach": {"after_meeting": self.coach.currentData()},
             "notes": {"folder": notes_value},
         }
+        if self.config.cloud.api_key and get_key():
+            updates["cloud"] = {"api_key": ""}   # moved to the password store: take it out of the file
         save_local_settings(updates, self.config_path)
-        old = self.config.cloud.api_key
-        if key:
-            os.environ["ANTHROPIC_API_KEY"] = key
-        elif old and os.environ.get("ANTHROPIC_API_KEY") == old:
-            os.environ.pop("ANTHROPIC_API_KEY", None)
         if os.environ.get("APPDATA"):
             installed = (startup.startup_folder() / startup.SHORTCUT).exists()
             try:
-                if self.startup.isChecked() and not installed:
-                    startup.install()
+                if self.startup.isChecked():
+                    startup.install()   # (re)write it, so an older shortcut gets the current options
                 elif not self.startup.isChecked() and installed:
                     startup.uninstall()
             except Exception:

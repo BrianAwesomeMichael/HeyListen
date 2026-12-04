@@ -320,7 +320,9 @@ class Engine:
                 except Exception as exc:
                     tr.stop()
                     log.exception("Could not start %s", src.name)
-                    self._publish(Notice("sources", f"Could not open {src.name} audio: {exc}"))
+                    from .errors import friendly
+                    what = "microphone" if src.name == "mic" else "meeting audio (speakers)"
+                    self._publish(Notice("sources", f"Could not open the {what}: {friendly(exc)}"))
             if not self.active_sources:
                 raise RuntimeError("No audio source could be opened")
             self._running = True
@@ -331,7 +333,8 @@ class Engine:
             ))
         except Exception as exc:
             log.exception("Engine failed to start")
-            self._publish(Status("error", str(exc)))
+            from .errors import friendly
+            self._publish(Status("error", friendly(exc)))
             self.stop()
 
     def start_async(self) -> threading.Thread:

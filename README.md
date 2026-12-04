@@ -120,8 +120,10 @@ press Test, then Save. It is stored in `config.local.toml` (private, not in git)
 Google Cloud project, enable the Google Calendar API, create an OAuth client of type "Desktop app", download
 its JSON, set `google_credentials` to its path, and run `python -m heylisten --connect-google` once.
 
-Suggested replies and performance reviews need Claude: `ant auth login`, or paste an API key in Settings
-(or set `ANTHROPIC_API_KEY`). Set your name in Settings too, so questions that name you trigger a suggestion
+Suggested replies and performance reviews need Claude: Settings > Sign in to Claude opens the Claude
+Console, you create a key and paste it, and it is checked and kept in Windows Credential Manager (not in a
+file). `ant auth login` or `ANTHROPIC_API_KEY` also work. Errors on screen are one short sentence; the full
+details go to `heylisten.log` in the data folder (rotated, at most about 3 MB). Set your name in Settings too, so questions that name you trigger a suggestion
 and reviews know which voice is you. Everything else works without Claude.
 
 The first run downloads the Whisper model (about 1.6 GB) to the Hugging Face cache and the voice model

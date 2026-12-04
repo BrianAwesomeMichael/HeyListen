@@ -20,9 +20,10 @@ def _has_credentials() -> bool:
     if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"):
         return True
     # Profile from `ant auth login` (the SDK reads it automatically).
-    config_home = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-    profile_dir = config_home / "anthropic"
-    return profile_dir.exists() and any(profile_dir.iterdir())
+    dirs = [Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "anthropic"]
+    if os.environ.get("APPDATA"):
+        dirs.append(Path(os.environ["APPDATA"]) / "Anthropic")
+    return any((d / "credentials").is_dir() and any((d / "credentials").iterdir()) for d in dirs)
 
 
 class ClaudeError(RuntimeError):
@@ -46,7 +47,7 @@ class Claude:
         except ImportError:
             return False, "The anthropic package is not installed"
         if not _has_credentials():
-            return False, "Not signed in to Claude (run `ant auth login` or set ANTHROPIC_API_KEY)"
+            return False, "Not signed in to Claude (Settings > Sign in to Claude)"
         return True, f"Claude ({self.cfg.model})"
 
     def _get(self):
@@ -78,7 +79,7 @@ class Claude:
                 fallbacks="default",
             )
         except anthropic.AuthenticationError as exc:
-            self._failed = "Claude sign-in was rejected; check your API key or run `ant auth login`"
+            self._failed = "Claude didn't accept your sign-in. Sign in again in Settings."
             raise ClaudeError(self._failed) from exc
         except anthropic.PermissionDeniedError as exc:
             raise ClaudeError("This Claude account cannot use that model") from exc
