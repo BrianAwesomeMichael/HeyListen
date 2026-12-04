@@ -24,8 +24,9 @@ Answer only YES or NO.
 
 
 class LocalModel:
-    def __init__(self, model: str, url: str = "http://localhost:11434", my_name: str = ""):
-        self.model, self.url, self.my_name = model, url.rstrip("/"), my_name
+    def __init__(self, model: str, url: str = "http://127.0.0.1:11434", my_name: str = ""):
+        # "localhost" costs ~2 s per call on Windows (it tries IPv6 first): use the address itself.
+        self.model, self.url, self.my_name = model, url.rstrip("/").replace("//localhost", "//127.0.0.1"), my_name
         self.failed_at = 0.0
 
     @property

@@ -72,7 +72,7 @@ class TermsConfig:
     min_word_length: int = 5
     max_new_per_line: int = 3
     ollama_model: str = ""           # e.g. "qwen2.5:14b"; empty = do not use a local LLM
-    ollama_url: str = "http://localhost:11434"
+    ollama_url: str = "http://127.0.0.1:11434"
     web_lookup: bool = True          # Wikipedia as a last resort (sends only the word)
 
 
@@ -81,7 +81,7 @@ class CloudConfig:
     enabled: bool = True             # master switch for anything that leaves this PC
     model: str = "claude-opus-5-5"
     effort: str = "low"              # low keeps suggestions fast
-    fast_model: str = "claude-haiku-5-5"   # "what they asked" + reply when you're asked something (fastest)
+    fast_model: str = ""             # model for the "you were asked" card; empty = the main model (Opus answered faster than Haiku in tests)
     api_key: str = ""                # optional; put it in config.local.toml only (Settings does this)
 
 
@@ -103,7 +103,7 @@ class SuggestConfig:
     early: bool = True               # pop up as soon as your name is heard, before they finish talking
     local_model: str = ""            # optional Ollama model (e.g. "qwen3.5:9b") on this PC: quick first answer
     local_first: bool = True         # with a local model: show its quick answer first, then Claude's replaces it
-    local_url: str = "http://localhost:11434"
+    local_url: str = "http://127.0.0.1:11434"
 
 
 @dataclass
