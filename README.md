@@ -95,6 +95,8 @@ py -3.12 -m venv $HOME\venvs\heylisten
 $HOME\venvs\heylisten\Scripts\Activate.ps1
 pip install -e ".[dev]"
 
+HeyListen.bat                               # or double-click it: same as below, no console window
+HeyListen.bat --listen                      # any option below works with the batch file too
 python -m heylisten                         # background (tray): reminders, start listening from there
 python -m heylisten --install-startup       # start it with Windows (--uninstall-startup to undo)
 python -m heylisten --calendar              # check what it sees: meetings, clients, agenda
