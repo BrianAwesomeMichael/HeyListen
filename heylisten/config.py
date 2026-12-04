@@ -16,7 +16,10 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 @dataclass
 class AudioConfig:
+    sources: list[str] = field(default_factory=lambda: ["mic", "system"])
     mic_device: str = ""
+    system_device: str = ""
+    drop_echo: bool = True
 
 
 @dataclass
@@ -50,10 +53,46 @@ class SpeakersConfig:
 
 
 @dataclass
+class NotesConfig:
+    enabled: bool = True
+    folder: str = ""        # empty = Documents\Meeting Notes
+    title: str = ""         # empty = "Meeting HH-MM"
+
+
+@dataclass
+class TermsConfig:
+    enabled: bool = True
+    detect_rare_words: bool = True   # also flag uncommon words that are not in the glossary
+    rare_zipf: float = 3.0           # word frequency (Zipf scale) below which a word counts as rare
+    min_word_length: int = 5
+    max_new_per_line: int = 3
+    ollama_model: str = ""           # e.g. "qwen2.5:14b"; empty = do not use a local LLM
+    ollama_url: str = "http://localhost:11434"
+    web_lookup: bool = True          # Wikipedia as a last resort (sends only the word)
+
+
+@dataclass
+class CloudConfig:
+    enabled: bool = True             # master switch for anything that leaves this PC
+    model: str = "claude-opus-5-5"
+    effort: str = "low"              # low keeps suggestions fast
+
+
+@dataclass
+class SuggestConfig:
+    enabled: bool = True
+    my_name: str = ""                # your name as people say it; your own voice is never "asked"
+    auto: str = "addressed"          # addressed | any_question | off
+    context_s: float = 60.0
+    min_gap_s: float = 20.0          # at most one automatic suggestion per this many seconds
+
+
+@dataclass
 class UiConfig:
     always_on_top: bool = True
-    width: int = 760
-    height: int = 460
+    width: int = 1180
+    height: int = 640
+    show_terms: bool = True
 
 
 @dataclass
@@ -63,7 +102,17 @@ class Config:
     stt: SttConfig = field(default_factory=SttConfig)
     segmenter: SegmenterConfig = field(default_factory=SegmenterConfig)
     speakers: SpeakersConfig = field(default_factory=SpeakersConfig)
+    notes: NotesConfig = field(default_factory=NotesConfig)
+    terms: TermsConfig = field(default_factory=TermsConfig)
+    cloud: CloudConfig = field(default_factory=CloudConfig)
+    suggestions: SuggestConfig = field(default_factory=SuggestConfig)
     ui: UiConfig = field(default_factory=UiConfig)
+
+    @property
+    def notes_path(self) -> Path:
+        if self.notes.folder:
+            return Path(os.path.expandvars(os.path.expanduser(self.notes.folder)))
+        return documents_folder() / "Meeting Notes"
 
     @property
     def data_path(self) -> Path:
@@ -75,6 +124,25 @@ class Config:
         if sys.platform == "darwin":
             return Path.home() / "Library" / "Application Support" / "HeyListen"
         return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "heylisten"
+
+
+def documents_folder() -> Path:
+    """The real Documents folder (it may be redirected, e.g. to OneDrive)."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            import uuid
+
+            guid = uuid.UUID("{FDD39AD0-238F-46AF-ADB4-6C85480369C7}")  # FOLDERID_Documents
+            buf = ctypes.c_wchar_p()
+            gbytes = (ctypes.c_byte * 16).from_buffer_copy(guid.bytes_le)
+            if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(gbytes), 0, None, ctypes.byref(buf)) == 0:
+                path = Path(buf.value)
+                ctypes.windll.ole32.CoTaskMemFree(buf)
+                return path
+        except Exception:
+            pass
+    return Path.home() / "Documents"
 
 
 def _apply(section_obj: object, values: dict, section: str) -> None:

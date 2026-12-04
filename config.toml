@@ -1,15 +1,21 @@
 # HeyListen settings. Per-machine overrides go in config.local.toml (gitignored),
 # which uses the same sections and wins over this file.
 
-# Private local data (voiceprints, models). Empty = %LOCALAPPDATA%\HeyListen on
-# Windows, ~/Library/Application Support/HeyListen on macOS. Keep it out of
+# Private local data (voiceprints, your glossary, models). Empty = %LOCALAPPDATA%\HeyListen
+# on Windows, ~/Library/Application Support/HeyListen on macOS. Keep it out of
 # Dropbox/OneDrive: voiceprints are biometric data.
 data_dir = ""
 
 [audio]
-# Microphone: leave empty for the system default, or give a device index or
-# part of its name. Run `python -m heylisten --list-devices` to see them.
+# mic = the room / your laptop mic; system = what the PC is playing (the far side of
+# a Teams, Zoom or Meet call). Use ["system"] alone with headphones-only calls.
+sources = ["mic", "system"]
+# Leave empty for the defaults, or give a device index or part of its name.
+# Run `python -m heylisten --list-devices` to see them.
 mic_device = ""
+system_device = ""
+# With speakers (not headphones) the mic also hears the call; drop those duplicate lines.
+drop_echo = true
 
 [stt]
 # large-v3-turbo on the desktop GPU; the cpu_model is used if CUDA is unavailable.
@@ -35,7 +41,39 @@ match_threshold = 0.6     # voice similarity to count as the same person in this
 known_threshold = 0.6     # similarity to recognize a saved person
 min_new_speaker_s = 1.2   # shorter lines never start a new speaker
 
+[notes]
+enabled = true            # notes are always saved locally while this is on
+folder = ""               # empty = Documents\Meeting Notes
+title = ""                # empty = "Meeting HH-MM"; or pass --title "Care Team Sync"
+
+[terms]
+enabled = true
+detect_rare_words = true  # flag uncommon words and acronyms that are not in the glossary
+rare_zipf = 3.0           # how rare a word must be (word-frequency scale; lower = rarer)
+min_word_length = 5
+max_new_per_line = 3
+# A local model through Ollama defines unknown words without anything leaving this PC,
+# e.g. "qwen2.5:14b" after `ollama pull qwen2.5:14b`. Empty = not used.
+ollama_model = ""
+ollama_url = "http://localhost:11434"
+web_lookup = true         # Wikipedia as a last resort (sends only the word)
+
+[cloud]
+# Master switch for everything that leaves this PC (Claude, Wikipedia lookups).
+# Claude only ever gets redacted text: names, dates, IDs, numbers removed.
+enabled = true
+model = "claude-opus-5-5"
+effort = "low"            # low keeps suggestions quick
+
+[suggestions]
+enabled = true
+my_name = ""              # your name as people say it, e.g. "Alex". Needed for "addressed" below.
+auto = "addressed"        # addressed = when a question names you | any_question | off (hotkey only)
+context_s = 60            # how much recent transcript Claude sees
+min_gap_s = 20            # at most one automatic suggestion per this many seconds
+
 [ui]
 always_on_top = true
-width = 760
-height = 460
+width = 1180
+height = 640
+show_terms = true

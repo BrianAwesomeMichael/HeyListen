@@ -45,17 +45,17 @@ UI: always-on-top overlay window subscribed to the transcript stream
 
 ### Components
 
-- **Audio capture:** two sources mixed or tagged separately. (1) Microphone, for in-room speech. (2) System loopback, for call audio. On Windows use WASAPI loopback (`soundcard` or `pyaudiowpatch`). On macOS use a virtual device such as BlackHole.
+- **Audio capture:** two sources, each with its own VAD and caption stream, sharing one Whisper model. (1) Microphone, for in-room speech. (2) System loopback, for call audio: WASAPI loopback via `soundcard` on Windows; on macOS use a virtual device such as BlackHole. When both are on and the call plays through speakers, the mic's copy of a line that also arrived as call audio is dropped (text similarity within 8 s).
 - **Speech to text:** `faster-whisper` with large-v3-turbo on the desktop, a smaller model on the laptop. Use voice activity detection (Silero VAD) and stream in short chunks.
 - **Speaker identification:** a voice embedding (WeSpeaker ResNet34, ONNX via `sherpa-onnx`, CPU, ~50 ms per line) for each finished line; lines are grouped into session speakers by cosine similarity. Saved voiceprints of named people (`voices.json` in the local data folder, outside Dropbox) are matched so people are recognized in later meetings. Unknown voices show "Speaker N"; clicking assigns a name. Names are also guessed from speech: "I'm Jaymi" names the voice; after "Hey Jaymi…", the next different voice to answer is shown as "Jaymi?" until it happens again or is confirmed. Known names are passed to Whisper so it spells them consistently. Limit: one speaker per line; overlapping speech inside a line is not split (pyannote could add that later).
 - **Translation:** detect language per segment. Translate with a local model through Ollama (a 14B-class model fits in 16 GB VRAM). Show English by default, with an Original toggle.
-- **Term detector:** a local glossary file `glossary.json` (term, definition, known flag). Match terms in the live transcript. For unknown terms, ask the local LLM for a one-line definition and append it to the glossary. Checking "I know this" sets `known: true`; known terms are hidden but can be shown again.
-- **Suggestions:** on hotkey (Ctrl+Shift+Space) or when a question to me is detected, send the last 60 seconds of redacted transcript plus the agenda to the Anthropic API. Return one short suggested reply, with Shorter and Ask a question instead options. Always a draft; I decide what to say.
+- **Term detector:** a built-in glossary of ~185 clinical terms and acronyms with plain-English definitions (`heylisten/data/medical_glossary.json`), plus your own `glossary.json` in the data folder (lookups, "I know this" marks, terms you add). Matches word forms ("titrating" → titrate) and only matches all-caps acronyms in capitals ("PE", not "pe"). Words not in the glossary are flagged when they are acronym-like or rare (word-frequency list), and defined by, in order: a local LLM via Ollama if configured, Claude if signed in, then Wikipedia's first sentence (labelled). Only the single word is sent for a lookup. Terms are underlined in the captions; clicking one jumps to its card. Select text in a caption and right-click to look it up, or type in the "Look up a word" box. "I know this" hides a term everywhere; it can be shown again.
+- **Suggestions:** on hotkey (Ctrl+Shift+Space, global, works while the meeting app has focus), the "Suggest a reply" button, or when a question names me (`[suggestions] my_name`), send the last 60 seconds of redacted transcript to Claude (Opus 5.5, low effort). Redaction: speaker names become Person A/B (put back locally in the reply), other likely names become [NAME], dates, IDs, phone numbers, emails and addresses are removed. Returns one short suggested reply, with Shorter and Ask a question instead options. Always a draft; I decide what to say. Agenda context comes with step 8.
 - **Integrations:**
   - Google Calendar API (read only): today's meeting title, time, attendees, agenda from the description.
   - ClickUp API: read past notes/actions for the same recurring meeting; write the summary and action items as a task or doc.
   - Email: optional, via the user's own mail client or SMTP.
-- **Notes writer:** appends to `Documents/Meeting Notes/YYYY-MM-DD <title>.md` continuously, so nothing is lost if the app crashes. At the end, generate Decisions, Action items and Follow-ups.
+- **Notes writer:** saves `Documents/Meeting Notes/YYYY-MM-DD <title>.md` a second after every finished line (atomic rewrite), so nothing is lost if the app crashes and speaker names fixed later are fixed in earlier lines too. Includes speakers, the terms to know with definitions, and the transcript with times. No file is made if nothing was said. Still to do (step 9): generate Decisions, Action items and Follow-ups at the end.
 
 ## Suggested stack
 
@@ -80,8 +80,9 @@ UI: always-on-top overlay window subscribed to the transcript stream
 
 ## Getting started
 
-Status: step 1 (captions) and step 5 (speakers) work: mic -> Silero VAD -> faster-whisper -> speaker
-embedding -> captions window with names. Live words and sentence splitting can be toggled in the footer.
+Status: steps 1-5 and 7 work: mic + system audio -> Silero VAD -> faster-whisper -> speaker names ->
+terms to know -> notes; Claude suggestions once signed in. Next: 6 (translation), 8 (Calendar / ClickUp),
+9 (end-of-meeting summary), 10 (packaging).
 
 ```powershell
 # Keep the virtual environment OUTSIDE Dropbox: the CUDA libraries are several GB.
@@ -89,15 +90,22 @@ py -3.12 -m venv $HOME\venvs\heylisten
 $HOME\venvs\heylisten\Scripts\Activate.ps1
 pip install -e ".[dev]"
 
-python -m heylisten                    # captions window, default mic
-python -m heylisten --list-devices     # pick a mic, then set [audio] mic_device in config.toml
-python -m heylisten --console          # captions in the terminal, with per-line latency
-python -m heylisten --console --file test.wav   # replay a 16-bit WAV; prints median latency
+python -m heylisten                         # the window: mic + system audio
+python -m heylisten --title "Care Team Sync"  # name the notes file
+python -m heylisten --sources system        # call audio only (e.g. headphones)
+python -m heylisten --list-devices          # mics and speakers; set them in config.toml
+python -m heylisten --console               # captions in the terminal, with per-line latency
+python -m heylisten --console --system-file call.wav   # replay a 16-bit WAV as call audio
 pytest
 ```
 
+Suggested replies need Claude: `ant auth login` (or set `ANTHROPIC_API_KEY`), then set
+`[suggestions] my_name` in `config.toml` so questions that name you trigger a suggestion.
+Everything else works without it.
+
 The first run downloads the Whisper model (about 1.6 GB) to the Hugging Face cache and the voice model
-(26 MB) to the data folder (`%LOCALAPPDATA%\HeyListen` by default). Delete `voices.json` there to forget all voices. Settings are in
+(26 MB) to the data folder (`%LOCALAPPDATA%\HeyListen` by default). Delete `voices.json` there to forget all
+voices, or `glossary.json` to reset your terms. Settings are in
 `config.toml`; per-machine overrides go in `config.local.toml` (gitignored).
 
 Code layout: `heylisten/core/` is the engine and never imports the UI; `heylisten/ui/` is the PySide6 window.

@@ -38,6 +38,35 @@ QPushButton:hover {{ background: {SURFACE}; }}
 QPushButton:checked {{ background: {ACCENT_BG}; border-color: {ACCENT}; color: {ACCENT_TEXT}; }}
 #IconButton {{ min-height: 28px; min-width: 28px; padding: 0; border: 0; border-radius: 6px; color: {TEXT_MUTED}; font-size: 15px; }}
 #IconButton:hover {{ background: {PILL}; color: {TEXT}; }}
+#FooterMain {{ font-size: 12px; color: {TEXT_BODY}; background: transparent; }}
+#TermsPanel {{ border-left: 1px solid {BORDER}; }}
+#TermCard {{ background: {SURFACE}; border-radius: 10px; }}
+#TermCard QLabel, #TermCard QPushButton {{ background: transparent; }}
+#TermTitle {{ font-size: 15px; font-weight: 600; color: {TERM}; }}
+#TermDef {{ font-size: 13px; color: {TEXT_BODY}; }}
+#TermSource {{ font-size: 11px; color: {TEXT_MUTED}; }}
+#TermKnown {{ border: 0; padding: 0 4px; min-height: 36px; color: {TEXT}; font-size: 13px; text-align: left; }}
+#TermKnown:hover {{ color: {ACCENT_TEXT}; background: transparent; }}
+#LinkButton {{ border: 0; padding: 0 6px; min-height: 32px; color: {SPEAKER}; font-size: 13px; background: transparent; }}
+#LinkButton:hover {{ text-decoration: underline; background: transparent; }}
+#KnownToggle {{ border: 1px solid #2F343D; color: {TEXT_MUTED}; text-align: left; min-height: 40px; }}
+#KnownTick {{ background: {ACCENT}; color: {ON_ACCENT}; border-radius: 5px; font-weight: 700; }}
+#KnownName {{ color: {TEXT_MUTED}; font-size: 13px; }}
+#NewCount {{ color: {TERM}; font-size: 12px; font-weight: 500; }}
+#SuggestCard {{ background: {SURFACE}; border: 1px solid #2F4A46; border-radius: 12px; }}
+#SuggestCard QLabel {{ background: transparent; }}
+#SuggestLabel {{ font-size: 11px; font-weight: 600; letter-spacing: 1px; color: {ACCENT_TEXT}; }}
+#SuggestText {{ font-size: 15px; color: {TEXT}; }}
+#PrimaryButton {{ background: {ACCENT}; color: {ON_ACCENT}; border: 0; font-weight: 600; }}
+#PrimaryButton:hover {{ background: {ACCENT_TEXT}; }}
+#PrimaryButton:disabled {{ background: {PILL}; color: {TEXT_MUTED}; }}
+QLineEdit {{ background: {SURFACE}; border: 1px solid {BUTTON_BORDER}; border-radius: 8px; padding: 8px 10px;
+             color: {TEXT}; font-size: 13px; }}
+QLineEdit:focus {{ border-color: {ACCENT}; }}
+QMenu {{ background: {SURFACE}; border: 1px solid {BUTTON_BORDER}; padding: 4px; }}
+QMenu::item {{ padding: 6px 16px; border-radius: 4px; }}
+QMenu::item:selected {{ background: {PILL}; }}
+QToolTip {{ background: {SURFACE}; color: {TEXT}; border: 1px solid {BUTTON_BORDER}; padding: 4px 6px; }}
 QScrollArea {{ border: 0; }}
 QScrollBar:vertical {{ background: transparent; width: 8px; }}
 QScrollBar::handle:vertical {{ background: {BUTTON_BORDER}; border-radius: 4px; min-height: 24px; }}

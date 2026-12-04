@@ -1,38 +1,80 @@
-"""Engine: wires audio sources to the transcriber and speaker tracker, and
-publishes events.
+"""Engine: wires audio sources -> transcribers -> speakers / terms / notes /
+suggestions, and publishes events.
 
-Front ends call subscribe() and receive Caption / Status / SpeakerUpdate events
-on a worker thread; they are responsible for moving them to their own UI thread.
+Front ends call subscribe() and receive events on worker threads; they are
+responsible for moving them to their own UI thread. Nothing here imports a UI.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import difflib
+import itertools
 import logging
+import re
 import threading
+import time
+from collections import deque
+from datetime import datetime
 from typing import Callable
 
 import numpy as np
 
 from ..config import Config
-from .audio import FileSource, MicSource
-from .events import Caption, Event, SpeakerUpdate, Status
+from .audio import LoopbackSource, MicSource
+from .events import Caption, Event, Notice, SpeakerUpdate, Status
+from .llm import Claude
 from .naming import NameGuesser
-from .transcriber import StreamingTranscriber
+from .notes import NotesWriter
+from .redact import Redactor
+from .suggest import Suggester
+from .transcriber import StreamingTranscriber, WhisperRunner
 
 log = logging.getLogger(__name__)
 
+ECHO_WINDOW_S = 8.0
+ECHO_SIMILARITY = 0.6
+
+
+def _norm(text: str) -> str:
+    return re.sub(r"[^a-z0-9 ]+", "", text.lower()).strip()
+
+
+def build_sources(config: Config) -> list:
+    out = []
+    for name in config.audio.sources:
+        if name == "mic":
+            out.append(MicSource(config.audio.mic_device))
+        elif name == "system":
+            out.append(LoopbackSource(config.audio.system_device))
+        else:
+            log.warning("Unknown audio source %r ignored (use mic, system)", name)
+    return out
+
 
 class Engine:
-    def __init__(self, config: Config, source: MicSource | FileSource | None = None):
+    def __init__(self, config: Config, sources: list | None = None, notes_title: str = ""):
         self.config = config
-        self.source = source or MicSource(config.audio.mic_device)
+        self.sources = sources if sources is not None else build_sources(config)
         self._subscribers: list[Callable[[Event], None]] = []
-        self.transcriber = StreamingTranscriber(config.stt, config.segmenter, self._on_transcript, self.source.name)
+        self.runner = WhisperRunner(config.stt)
+        ids = itertools.count(1)
+        self.transcribers = [StreamingTranscriber(self.runner, config.segmenter, self._on_transcript, s.name, ids)
+                             for s in self.sources]
+        self.active_sources: list = []
         self.speakers = None   # SpeakerTracker once loaded
         self.guesser = NameGuesser()
+        self.terms = None      # TermsService once loaded
+        self.claude = Claude(config.cloud)
+        self.redactor = Redactor()
+        self.suggester = Suggester(config.suggestions, self.claude, self._publish, self.redactor)
+        self.notes: NotesWriter | None = None
+        self.notes_title = notes_title or config.notes.title
+        self._final_lock = threading.Lock()
+        self._recent: deque[tuple[float, str, int, str]] = deque(maxlen=40)  # (t, source, id, norm text)
         self._running = False
 
+    # ---- events ---------------------------------------------------------------
     def subscribe(self, callback: Callable[[Event], None]) -> None:
         self._subscribers.append(callback)
 
@@ -43,7 +85,7 @@ class Engine:
             except Exception:
                 log.exception("Subscriber failed on %r", event)
 
-    # ---- speakers ----------------------------------------------------------
+    # ---- speakers ---------------------------------------------------------------
     def _load_speakers(self) -> None:
         from .speakers import Embedder, SpeakerTracker, VoiceBook
 
@@ -53,17 +95,18 @@ class Engine:
         embedder = Embedder(cfg.model, data / "models")
         voicebook = VoiceBook(data / "voices.json")
         self.speakers = SpeakerTracker(cfg, embedder, voicebook, self._on_speaker_update)
-        self._refresh_hotwords()
+        self._refresh_names()
         log.info("Speaker model loaded; %d saved voices in %s", len(voicebook.people), data)
 
     def _on_speaker_update(self, update: SpeakerUpdate) -> None:
         log.info("%s -> %s (%s, %s)", update.label, update.display, update.status, update.source)
-        self._refresh_hotwords()
+        self._refresh_names()
         self._publish(update)
 
-    def _refresh_hotwords(self) -> None:
-        if self.speakers is not None:
-            self.transcriber.hotwords = " ".join(self.speakers.known_names())
+    def _refresh_names(self) -> None:
+        names = self.known_names()
+        self.runner.hotwords = " ".join(names)
+        self.suggester.names = set(names)
 
     def rename_speaker(self, speaker_id: int, name: str | None) -> None:
         """The user named (or un-named) a voice. Safe to call from any thread."""
@@ -73,35 +116,133 @@ class Engine:
     def known_names(self) -> list[str]:
         return self.speakers.known_names() if self.speakers is not None else []
 
-    def _on_transcript(self, event: Event, audio: np.ndarray | None) -> None:
-        if isinstance(event, Caption) and self.speakers is not None and audio is not None and event.text:
-            try:
-                sid = self.speakers.identify(audio, commit=event.final)
-                event = dataclasses.replace(event, speaker_id=sid)
-                if event.final and self.config.speakers.auto_name:
-                    for g in self.guesser.observe(sid, event.text, event.end_s, self.speakers.name_of(sid)):
-                        log.info("Name guess: Speaker %s is %s (%s)", g.speaker_id, g.name, g.reason)
-                        self.speakers.apply_guess(g.speaker_id, g.name, g.confirmed)
-            except Exception:
-                log.exception("Speaker identification failed")
-        self._publish(event)
+    def speaker_display(self, speaker_id: int | None, source: str) -> str:
+        if self.speakers is not None and speaker_id is not None:
+            sp = self.speakers.speakers.get(speaker_id)
+            if sp is not None:
+                return sp.update_event().display
+        return {"mic": "Room", "system": "Meeting"}.get(source, source)
 
-    # ---- lifecycle -----------------------------------------------------------
+    def is_me(self, speaker_id: int | None) -> bool:
+        me = self.config.suggestions.my_name.strip().lower()
+        if not me or self.speakers is None:
+            return False
+        name = self.speakers.name_of(speaker_id)
+        return bool(name) and name.lower().split()[0] == me.split()[0]
+
+    # ---- terms and suggestions (UI calls these) ----------------------------------------
+    def set_term_known(self, key: str, known: bool) -> None:
+        if self.terms is not None:
+            self.terms.set_known(key, known)
+
+    def look_up(self, word: str) -> None:
+        if self.terms is not None:
+            self.terms.look_up(word)
+
+    def suggest(self, mode: str = "reply", reason: str = "Asked by you") -> None:
+        self.suggester.request(mode, reason)
+
+    def cloud_status(self) -> tuple[bool, str]:
+        return self.claude.available()
+
+    # ---- transcript pipeline ---------------------------------------------------------
+    def _is_echo(self, cap: Caption) -> bool:
+        """With speakers (not headphones), the mic hears the meeting audio too.
+        Keep the clean system-audio copy and drop/retract the mic copy."""
+        if not self.config.audio.drop_echo or len(self.active_sources) < 2:
+            return False
+        now, norm = time.monotonic(), _norm(cap.text)
+        for t, source, cid, other in list(self._recent):
+            if now - t > ECHO_WINDOW_S or source == cap.source or not other or not norm:
+                continue
+            if difflib.SequenceMatcher(None, norm, other).ratio() >= ECHO_SIMILARITY:
+                if cap.source == "mic":
+                    return True
+                # The system copy arrived second: retract the earlier mic line.
+                self._recent.remove((t, source, cid, other))
+                self._publish(Caption(id=cid, text="", final=True, source=source, start_s=0, end_s=0))
+        self._recent.append((now, cap.source, cap.id, norm))
+        return False
+
+    def _on_transcript(self, event: Event, audio: np.ndarray | None) -> None:
+        if not isinstance(event, Caption):
+            self._publish(event)
+            return
+        if not event.final:
+            if self.speakers is not None and audio is not None and event.text:
+                try:
+                    event = dataclasses.replace(event, speaker_id=self.speakers.identify(audio, commit=False))
+                except Exception:
+                    log.exception("Speaker peek failed")
+            self._publish(event)
+            return
+
+        with self._final_lock:   # finals from mic and system are processed one at a time
+            if event.text and self._is_echo(event):
+                log.info("Dropped mic echo of meeting audio: %s", event.text)
+                event = dataclasses.replace(event, text="")
+            if event.text and self.speakers is not None and audio is not None:
+                try:
+                    sid = self.speakers.identify(audio, commit=True)
+                    event = dataclasses.replace(event, speaker_id=sid)
+                    if self.config.speakers.auto_name:
+                        for g in self.guesser.observe(sid, event.text, event.end_s, self.speakers.name_of(sid)):
+                            log.info("Name guess: Speaker %s is %s (%s)", g.speaker_id, g.name, g.reason)
+                            self.speakers.apply_guess(g.speaker_id, g.name, g.confirmed)
+                except Exception:
+                    log.exception("Speaker identification failed")
+            if event.text and self.terms is not None:
+                try:
+                    event = dataclasses.replace(event, terms=self.terms.scan(event.text, self.known_names()))
+                except Exception:
+                    log.exception("Term scan failed")
+            self._publish(event)
+            if event.text:
+                who = self.speaker_display(event.speaker_id, event.source)
+                self.suggester.on_final(who, event.text, self.is_me(event.speaker_id))
+
+    # ---- lifecycle -------------------------------------------------------------------
     def start(self) -> None:
         """Load the models and start listening. Blocks until listening."""
         try:
+            if self.config.notes.enabled:
+                self.notes = NotesWriter(self.config.notes_path, self.notes_title, datetime.now())
+                self.subscribe(self.notes)
+                self._publish(Notice("notes", f"Notes auto-save to {self.notes.path}", str(self.notes.path)))
+            if self.config.terms.enabled:
+                from .terms import DefinitionLookup, Glossary, TermsService
+
+                glossary = Glossary(self.config.data_path / "glossary.json")
+                lookup = DefinitionLookup(self.config.terms, self.config.cloud, self.claude)
+                self.terms = TermsService(self.config.terms, glossary, lookup, self._publish)
+                self.redactor.keep = {e.term.lower() for e in glossary.entries.values()}
+                log.info("Glossary: %d terms; definitions via %s", len(glossary.entries),
+                         ", ".join(["glossary"] + lookup.providers()))
+            ok, why = self.claude.available()
+            self._publish(Notice("cloud", why if ok else f"Claude off: {why}", "on" if ok else "off"))
             if self.config.speakers.enabled:
                 try:
                     self._load_speakers()
                 except Exception:
                     log.exception("Speaker identification unavailable; captions continue without names")
-            self.transcriber.load()
-            self.transcriber.start()
-            self.source.start(self.transcriber.feed)
+            self.runner.load(self._publish)
+            if self.notes is not None:
+                self.notes.started = datetime.now()   # caption times count from here
+            for src, tr in zip(self.sources, self.transcribers):
+                try:
+                    tr.start()
+                    src.start(tr.feed)
+                    self.active_sources.append(src)
+                except Exception as exc:
+                    tr.stop()
+                    log.exception("Could not start %s", src.name)
+                    self._publish(Notice("sources", f"Could not open {src.name} audio: {exc}"))
+            if not self.active_sources:
+                raise RuntimeError("No audio source could be opened")
             self._running = True
             self._publish(Status(
-                "listening", f"Input: {self.source.device_name}",
-                device=self.transcriber.device_desc, model=self.transcriber.model_name,
+                "listening", "Input: " + " + ".join(s.device_name for s in self.active_sources),
+                device=self.runner.device_desc, model=self.runner.model_name,
             ))
         except Exception as exc:
             log.exception("Engine failed to start")
@@ -114,13 +255,20 @@ class Engine:
         return t
 
     def stop(self) -> None:
-        self.source.stop()
-        self.transcriber.stop()
+        for src in self.sources:
+            try:
+                src.stop()
+            except Exception:
+                log.exception("Stopping %s failed", src.name)
+        for tr in self.transcribers:
+            tr.stop()
         if self.speakers is not None:
             try:
                 self.speakers.finish_session()
             except Exception:
                 log.exception("Could not save voiceprints")
+        if self.notes is not None:
+            self.notes.close()
         if self._running:
             self._running = False
             self._publish(Status("stopped", "Not listening"))

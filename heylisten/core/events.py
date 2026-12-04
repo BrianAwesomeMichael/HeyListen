@@ -20,6 +20,20 @@ class Caption:
     latency_ms: float | None = None   # final only: end of speech -> text ready
     compute_ms: float | None = None   # time spent inside Whisper for this pass
     speaker_id: int | None = None     # None = not identified (too short, or speakers off)
+    terms: tuple[tuple[str, str], ...] = ()   # (text as said, glossary key) for terms to know (final only)
+
+
+@dataclass(frozen=True)
+class Term:
+    """A term to know was heard, looked up, or marked known / unknown."""
+
+    key: str                  # normalized glossary key, e.g. "egfr"
+    term: str                 # display form, e.g. "eGFR"
+    definition: str | None
+    source: str               # glossary | yours | ollama | claude | wikipedia | "" (not found yet)
+    known: bool
+    status: str               # found | looking | missing
+    seen: int = 1
 
 
 @dataclass(frozen=True)
@@ -52,4 +66,25 @@ class Status:
     model: str = ""
 
 
-Event = Caption | Status | SpeakerUpdate
+@dataclass(frozen=True)
+class Suggestion:
+    """A draft reply from Claude. Always a draft: you decide what to say."""
+
+    id: int
+    status: str               # thinking | ready | error | off
+    text: str = ""
+    mode: str = "reply"       # reply | shorter | question
+    reason: str = ""          # "You were asked a question", "Ctrl+Shift+Space", ...
+    error: str = ""
+
+
+@dataclass(frozen=True)
+class Notice:
+    """Something the user should know about (notes file path, cloud state...)."""
+
+    kind: str                 # notes | cloud | sources
+    message: str
+    detail: str = ""
+
+
+Event = Caption | Status | SpeakerUpdate | Term | Suggestion | Notice

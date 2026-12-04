@@ -13,7 +13,8 @@ import queue
 import threading
 import time
 from pathlib import Path
-from typing import Callable, NamedTuple
+import itertools
+from typing import Callable, Iterator, NamedTuple
 
 import numpy as np
 
@@ -84,31 +85,23 @@ def last_sentence_end(words: list[Word]) -> int | None:
     """Index of the last word that ends a complete sentence, as long as more
     words follow it (so the sentence is clearly finished). None if there is none."""
     for i in range(len(words) - 2, -1, -1):
-        w = words[i].text.rstrip('"\')]»”’')
+        w = words[i].text.rstrip('"\')]Â»â€â€™')
         if w.endswith(("?", "!")) or (w.endswith(".") and w.lower() not in ABBREVIATIONS and not w.endswith("..")):
             return i
     return None
 
 
-class StreamingTranscriber:
-    def __init__(self, stt: SttConfig, seg: SegmenterConfig,
-                 emit: Callable[[Event, np.ndarray | None], None], source: str = "mic"):
-        """emit(event, audio) gets the audio of each caption too, so the engine
-        can work out who said it. The audio is not kept."""
+class WhisperRunner:
+    """One Whisper model shared by every audio source (mic, system audio)."""
+
+    def __init__(self, stt: SttConfig):
         self.stt = stt
-        self.seg = seg
-        self.emit = emit
-        self.source = source
-        self.hotwords = ""   # names Whisper should prefer, e.g. "Jaymi Dr. Patel"
         self.model = None
         self.device_desc = ""
         self.model_name = ""
-        self._q: queue.Queue[np.ndarray] = queue.Queue()
-        self._stop = threading.Event()
-        self._thread: threading.Thread | None = None
+        self.hotwords = ""   # names Whisper should prefer, e.g. "Jaymi Dr. Patel"
 
-    # ---- model ---------------------------------------------------------
-    def load(self) -> None:
+    def load(self, emit_status: Callable[[Status], None]) -> None:
         add_cuda_dll_dirs()
         import ctranslate2
         from faster_whisper import WhisperModel
@@ -125,9 +118,10 @@ class StreamingTranscriber:
 
         last_err: Exception | None = None
         for device, compute_type, model_name in attempts:
-            self.emit(Status("loading", f"Loading {model_name} on {device}…"), None)
+            emit_status(Status("loading", f"Loading {model_name} on {device}â€¦"))
             try:
-                model = WhisperModel(model_name, device=device, compute_type=compute_type)
+                # Two workers so mic and system audio can transcribe at the same time.
+                model = WhisperModel(model_name, device=device, compute_type=compute_type, num_workers=2)
                 # Warm up so the first real caption is not slowed by kernel setup.
                 list(model.transcribe(np.zeros(SR, np.float32), beam_size=1, language="en")[0])
                 self.model = model
@@ -140,7 +134,7 @@ class StreamingTranscriber:
                 last_err = exc
         raise RuntimeError(f"Could not load a Whisper model: {last_err}")
 
-    def _transcribe(self, audio: np.ndarray, with_words: bool = False) -> tuple[str, str | None, float, list[Word]]:
+    def transcribe(self, audio: np.ndarray, with_words: bool = False) -> tuple[str, str | None, float, list[Word]]:
         t0 = time.perf_counter()
         segments, info = self.model.transcribe(
             audio,
@@ -157,6 +151,28 @@ class StreamingTranscriber:
         words = [Word(w.word.strip(), w.start, w.end) for s in kept for w in (s.words or []) if w.word.strip()]
         return text, info.language, (time.perf_counter() - t0) * 1000, words
 
+
+class StreamingTranscriber:
+    """Turns one audio source into captions."""
+
+    def __init__(self, runner: WhisperRunner, seg: SegmenterConfig,
+                 emit: Callable[[Event, np.ndarray | None], None], source: str = "mic",
+                 ids: Iterator[int] | None = None):
+        """emit(event, audio) gets the audio of each caption too, so the engine
+        can work out who said it. The audio is not kept. `ids` is shared by all
+        transcribers so caption ids are unique across sources."""
+        self.runner = runner
+        self.seg = seg
+        self.emit = emit
+        self.source = source
+        self.ids = ids or itertools.count(1)
+        self._q: queue.Queue[np.ndarray] = queue.Queue()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def _transcribe(self, audio: np.ndarray, with_words: bool = False):
+        return self.runner.transcribe(audio, with_words)
+
     # ---- streaming loop -------------------------------------------------
     def feed(self, block: np.ndarray) -> None:
         """Called from the audio thread."""
@@ -164,7 +180,7 @@ class StreamingTranscriber:
 
     def start(self) -> None:
         self._stop.clear()
-        self._thread = threading.Thread(target=self._run, name="transcriber", daemon=True)
+        self._thread = threading.Thread(target=self._run, name=f"transcriber-{self.source}", daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
@@ -179,17 +195,25 @@ class StreamingTranscriber:
         pending = np.zeros(0, np.float32)
         pending_start = 0          # session sample index of pending[0]
         session_samples = 0
-        next_id = 1
+        next_id = next(self.ids)
         last_partial = 0.0
         last_partial_len = 0
         last_vad = 0.0
+        last_audio = time.monotonic()
         prev_sentence: str | None = None
 
         while not self._stop.is_set():
             try:
                 blocks = [self._q.get(timeout=0.05)]
+                last_audio = time.monotonic()
             except queue.Empty:
-                continue
+                gap = time.monotonic() - last_audio
+                if len(pending) <= int(LEAD_IN_S * SR) or gap < 0.25:
+                    continue
+                # The source went quiet mid-utterance (system audio delivers nothing
+                # during silence): count the gap as silence so the line can end.
+                blocks = [np.zeros(int(gap * SR), np.float32)]
+                last_audio = time.monotonic()
             while not self._q.empty():
                 blocks.append(self._q.get_nowait())
             new = np.concatenate(blocks)
@@ -231,7 +255,7 @@ class StreamingTranscriber:
                         language=lang, compute_ms=compute,
                         latency_ms=(time.monotonic() - speech_end_wall) * 1000,
                     ), audio)
-                    next_id += 1
+                    next_id = next(self.ids)
                 pending = pending[cut:]
                 pending_start += cut
                 last_partial_len = 0
@@ -264,7 +288,7 @@ class StreamingTranscriber:
                         language=lang, compute_ms=compute,
                         latency_ms=(time.monotonic() - (now - (len(pending) - int(words[b].end * SR)) / SR)) * 1000,
                     ), pending[:cut])
-                    next_id += 1
+                    next_id = next(self.ids)
                     pending = pending[cut:]
                     pending_start += cut
                     prev_sentence = None

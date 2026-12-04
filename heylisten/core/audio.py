@@ -7,6 +7,7 @@ to disk.
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import time
 import wave
@@ -102,13 +103,86 @@ class MicSource:
             self._stream = None
 
 
+class LoopbackSource:
+    """What the computer is playing (the far side of a Teams/Zoom/Meet call),
+    captured with WASAPI loopback on Windows via `soundcard`. On macOS, pick a
+    virtual device such as BlackHole as a mic instead."""
+
+    name = "system"
+
+    def __init__(self, speaker: str = "", block_ms: int = 100):
+        self.speaker_spec = speaker
+        self.block_ms = block_ms
+        self.device_name = ""
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def _find_loopback(self):
+        import soundcard as sc
+
+        if self.speaker_spec:
+            spk = next((s for s in sc.all_speakers() if self.speaker_spec.lower() in s.name.lower()), None)
+            if spk is None:
+                raise ValueError(f"No speaker matches {self.speaker_spec!r}. Try --list-devices.")
+        else:
+            spk = sc.default_speaker()
+        return sc.get_microphone(id=str(spk.name), include_loopback=True)
+
+    def start(self, on_audio: AudioCallback) -> None:
+        loop_mic = self._find_loopback()
+        self.device_name = f"system audio ({loop_mic.name})"
+        rate = 48_000
+        frames = int(rate * self.block_ms / 1000)
+        ready = threading.Event()
+        error: list[Exception] = []
+
+        def run():
+            import warnings
+            if sys.platform == "win32":
+                import ctypes
+                ctypes.windll.ole32.CoInitializeEx(None, 0)  # COM per thread for WASAPI
+            warnings.filterwarnings("ignore", message="data discontinuity")
+            try:
+                with loop_mic.recorder(samplerate=rate, channels=1, blocksize=frames) as rec:
+                    ready.set()
+                    while not self._stop.is_set():
+                        data = rec.record(numframes=frames)
+                        mono = data.mean(axis=1) if data.ndim > 1 else data
+                        on_audio(resample(mono.astype(np.float32), rate))
+            except Exception as exc:
+                error.append(exc)
+                log.exception("System audio capture stopped")
+                ready.set()
+
+        self._thread = threading.Thread(target=run, name="loopback-source", daemon=True)
+        self._thread.start()
+        ready.wait(timeout=5)
+        if error:
+            raise error[0]
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+
+
+def list_speakers() -> str:
+    import soundcard as sc
+
+    default = sc.default_speaker().name
+    return "Speakers / headsets for system audio (* = default):\n" + "\n".join(
+        f"{'*' if s.name == default else ' '}      {s.name}" for s in sc.all_speakers())
+
+
 class FileSource:
     """Plays a 16-bit PCM WAV into the pipeline at real-time speed. For testing
     and latency measurement without speaking into a mic."""
 
     name = "mic"
 
-    def __init__(self, path: str, block_ms: int = 100, speed: float = 1.0, tail_silence_s: float = 2.0):
+    def __init__(self, path: str, block_ms: int = 100, speed: float = 1.0, tail_silence_s: float = 2.0,
+                 name: str = "mic"):
+        self.name = name
         self.path = path
         self.block_ms = block_ms
         self.speed = speed
