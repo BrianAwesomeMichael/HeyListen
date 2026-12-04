@@ -108,7 +108,7 @@ show_terms = true
 # Meetings with only us go to "Internal"; other outside domains get a folder named
 # after the domain (acme-health.com -> "Acme Health"). Later: ClickUp / our server.
 [[clients]]
-name = "Boston"           # Boston Scientific
+name = "Boston Scientific"   # the same name as its client folder in ClickUp
 domains = ["bsci.com", "bostonscientific.com"]
 
 [[clients]]

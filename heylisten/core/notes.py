@@ -151,8 +151,8 @@ class NotesWriter:
         with self._lock:
             lines = sorted(self.lines.values(), key=lambda l: (l.start, l.id))
             terms = [t for t in self.terms.values() if not t.known]
-            people = [s.display for s in self.speakers.values()
-                      if any(l.speaker_id == s.speaker_id for l in lines)]
+            people = list(dict.fromkeys(s.display for s in self.speakers.values()
+                                        if any(l.speaker_id == s.speaker_id for l in lines)))
         end = self.ended or (lines[-1].start if lines else self.started)
         out = [f"# {self.title}", "",
                f"{self.started:%A %d %B %Y} · {self.started:%H:%M}–{end:%H:%M}"
@@ -172,6 +172,8 @@ class NotesWriter:
                 out += ["**Us:** " + ", ".join(p.name for p in m.internal), ""]
             if m.agenda:
                 out += ["## Agenda", ""] + [f"- {a}" for a in m.agenda] + [""]
+        for section in self.extra_sections:     # summary and to-dos: what you read first
+            out += [section.rstrip(), ""]
         if terms:
             out += ["## Terms to know", ""]
             for t in terms:
@@ -179,8 +181,6 @@ class NotesWriter:
                 src = f" _({t.source})_" if t.source and t.source not in ("glossary", "yours") else ""
                 out.append(f"- **{t.term}**: {definition}{src}")
             out.append("")
-        for section in self.extra_sections:
-            out += [section.rstrip(), ""]
         out += ["## Transcript", ""]
         prev_name, prev_end, para = None, None, []
         shots = sorted(self.shots)

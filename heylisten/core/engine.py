@@ -230,7 +230,7 @@ class Engine:
 
     def speaker_display(self, speaker_id: int | None, source: str) -> str:
         if self.speakers is not None and speaker_id is not None:
-            sp = self.speakers.speakers.get(speaker_id)
+            sp = self.speakers.root(speaker_id)
             if sp is not None:
                 return sp.update_event().display
         if source == "mic" and self.mic_is_me():

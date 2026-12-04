@@ -1,22 +1,28 @@
-"""Home window: what to set up, today's meetings and agenda, recent notes, and
-how you're doing (your last performance review)."""
+"""Home window.
+
+Left: today's meetings, and tabs for the selected meeting's agenda (with a short
+recap of the last meetings with the same people) and your recent notes.
+Right, collapsible: to-dos and how you're doing, with the "Get set up" list on top
+until it is done or closed."""
 
 from __future__ import annotations
 
 from datetime import datetime
-from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QButtonGroup, QCheckBox, QHBoxLayout, QLabel, QPushButton, QScrollArea, QVBoxLayout, QWidget,
+    QButtonGroup, QHBoxLayout, QLabel, QPushButton, QScrollArea, QTabWidget, QVBoxLayout, QWidget,
 )
 
 from .. import startup
+from ..config import save_local_settings
 from ..core.knowledge import reference_folders
 from ..core.llm import Claude
 from ..core.meeting import Meeting
+from ..core.notelib import NoteInfo, all_notes, related_notes
 from . import theme
+from .tasks import TaskList
 
 
 def _clear(layout) -> None:
@@ -35,21 +41,31 @@ def _label(text: str, name: str = "Body", wrap: bool = True) -> QLabel:
     return lab
 
 
-def card(title: str) -> tuple[QWidget, QVBoxLayout]:
+def card(title: str = "") -> tuple[QWidget, QVBoxLayout]:
     w = QWidget(objectName="Card")
     w.setAttribute(Qt.WA_StyledBackground, True)
     lay = QVBoxLayout(w)
     lay.setContentsMargins(18, 14, 18, 16)
     lay.setSpacing(8)
-    lay.addWidget(QLabel(title, objectName="SectionLabel"))
+    if title:
+        lay.addWidget(QLabel(title, objectName="SectionLabel"))
     return w, lay
 
 
-def recent_notes(root: Path, limit: int = 6) -> list[Path]:
-    if not root.exists():
-        return []
-    files = list(root.glob("*.md")) + [p for p in root.glob("*/*.md") if not p.parent.name.startswith("_")]
-    return sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)[:limit]
+def _scroll(inner: QWidget) -> QScrollArea:
+    sc = QScrollArea()
+    sc.setWidgetResizable(True)
+    sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    sc.setWidget(inner)
+    return sc
+
+
+def _tab_page() -> tuple[QWidget, QVBoxLayout]:
+    inner = QWidget(objectName="Clear")
+    lay = QVBoxLayout(inner)
+    lay.setContentsMargins(4, 12, 10, 8)
+    lay.setSpacing(8)
+    return inner, lay
 
 
 class HomeWindow(QWidget):
@@ -57,9 +73,10 @@ class HomeWindow(QWidget):
         super().__init__(None, Qt.Window)
         self.tray = tray
         self.selected_id: str | None = None
+        self._notes: list[NoteInfo] = []
         self.setWindowTitle("HeyListen")
         self.setStyleSheet(theme.STYLESHEET)
-        self.resize(1120, 720)
+        self.resize(1180, 760)
         from .tray import app_icon
         self.setWindowIcon(app_icon())
 
@@ -83,11 +100,13 @@ class HomeWindow(QWidget):
         h.addStretch()
         self.listen_btn = QPushButton("Start listening now", objectName="PrimaryButton")
         self.listen_btn.clicked.connect(self._listen_now)
-        notes_btn = QPushButton("Notes folder")
-        notes_btn.clicked.connect(tray.open_notes)
+        tasks_btn = QPushButton("Tasks")
+        tasks_btn.clicked.connect(tray.show_tasks)
+        notes_btn = QPushButton("Notes")
+        notes_btn.clicked.connect(lambda: tray.show_notes())
         settings_btn = QPushButton("Settings")
         settings_btn.clicked.connect(lambda: tray.open_settings())
-        for b in (self.listen_btn, notes_btn, settings_btn):
+        for b in (self.listen_btn, tasks_btn, notes_btn, settings_btn):
             h.addWidget(b)
         root.addWidget(header)
 
@@ -95,40 +114,98 @@ class HomeWindow(QWidget):
         body.setContentsMargins(20, 18, 20, 18)
         body.setSpacing(16)
 
-        # Left: today's meetings and the selected meeting's agenda.
+        # ---- left: today, then Agenda | Notes ----
         left = QVBoxLayout()
         left.setSpacing(16)
         self.today_card, self.today_lay = card("TODAY")
         left.addWidget(self.today_card)
-        self.detail_card, self.detail_lay = card("AGENDA")
-        left.addWidget(self.detail_card, 1)
+        main_card, main_lay = card()
+        main_lay.setContentsMargins(14, 6, 14, 10)
+        self.main_tabs = QTabWidget()
+        self.agenda_inner, self.agenda_lay = _tab_page()
+        self.main_tabs.addTab(_scroll(self.agenda_inner), "Agenda")
+        self.notes_inner, self.notes_lay = _tab_page()
+        self.main_tabs.addTab(_scroll(self.notes_inner), "Notes")
+        main_lay.addWidget(self.main_tabs)
+        left.addWidget(main_card, 1)
         body.addLayout(left, 3)
 
-        # Right: setup, coaching, notes.
-        right_w = QWidget(objectName="Clear")
-        right = QVBoxLayout(right_w)
-        right.setContentsMargins(0, 0, 6, 0)
-        right.setSpacing(16)
-        self.setup_card, self.setup_lay = card("GET SET UP")
-        right.addWidget(self.setup_card)
-        self.todo_card, self.todo_lay = card("MY TO-DOS")
-        right.addWidget(self.todo_card)
-        self.coach_card, self.coach_lay = card("HOW YOU'RE DOING")
-        right.addWidget(self.coach_card)
-        self.notes_card, self.notes_lay = card("RECENT NOTES")
-        right.addWidget(self.notes_card)
-        right.addStretch()
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        scroll.setWidget(right_w)
-        body.addWidget(scroll, 2)
+        # ---- right: collapsible side panel ----
+        self.side = QWidget(objectName="Sidebar")
+        side = QVBoxLayout(self.side)
+        side.setContentsMargins(0, 0, 0, 0)
+        side.setSpacing(12)
+        self.setup_card, self.setup_lay = card()
+        side.addWidget(self.setup_card)
+        side_card, side_lay = card()
+        side_lay.setContentsMargins(14, 6, 14, 10)
+        top = QHBoxLayout()
+        self.side_tabs = QTabWidget()
+        self.task_list = TaskList(tray, compact=True)
+        todo_page = QWidget(objectName="Clear")
+        tl = QVBoxLayout(todo_page)
+        tl.setContentsMargins(0, 10, 0, 4)
+        tl.addWidget(self.task_list, 1)
+        open_tasks = QPushButton("Open the task manager", objectName="SmallButton")
+        open_tasks.clicked.connect(tray.show_tasks)
+        tl.addWidget(open_tasks, 0, Qt.AlignLeft)
+        self.side_tabs.addTab(todo_page, "To-dos")
+        self.coach_inner, self.coach_lay = _tab_page()
+        self.side_tabs.addTab(_scroll(self.coach_inner), "How you're doing")
+        collapse = QPushButton("⟩", objectName="IconButton")
+        collapse.setToolTip("Hide this panel")
+        collapse.clicked.connect(lambda: self.set_sidebar(False))
+        self.side_tabs.setCornerWidget(collapse, Qt.TopRightCorner)
+        top.addWidget(self.side_tabs)
+        side_lay.addLayout(top, 1)
+        side.addWidget(side_card, 1)
+        self.setup_link = QPushButton("", objectName="LinkButton")
+        self.setup_link.clicked.connect(lambda: self.set_setup_hidden(False))
+        side.addWidget(self.setup_link, 0, Qt.AlignLeft)
+        body.addWidget(self.side, 2)
+
+        # When collapsed: a thin strip to bring it back.
+        self.strip = QWidget(objectName="Clear")
+        st = QVBoxLayout(self.strip)
+        st.setContentsMargins(0, 0, 0, 0)
+        expand = QPushButton("⟨", objectName="IconButton")
+        expand.setToolTip("Show to-dos and how you're doing")
+        expand.clicked.connect(lambda: self.set_sidebar(True))
+        st.addWidget(expand)
+        self.strip_count = QLabel("", objectName="Subtitle")
+        self.strip_count.setAlignment(Qt.AlignHCenter)
+        st.addWidget(self.strip_count)
+        st.addStretch()
+        body.addWidget(self.strip, 0)
         root.addLayout(body, 1)
+        self._apply_sidebar()
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
         self.timer.start(60_000)
         self.refresh()
+
+    # ---- layout state ------------------------------------------------------------------------
+    def _apply_sidebar(self) -> None:
+        on = self.tray.config.ui.sidebar
+        self.side.setVisible(on)
+        self.strip.setVisible(not on)
+
+    def set_sidebar(self, on: bool) -> None:
+        self.tray.config.ui.sidebar = on
+        self._save_ui(sidebar=on)
+        self._apply_sidebar()
+
+    def set_setup_hidden(self, hidden: bool) -> None:
+        self.tray.config.ui.hide_setup = hidden
+        self._save_ui(hide_setup=hidden)
+        self._fill_setup()
+
+    def _save_ui(self, **values) -> None:
+        try:
+            save_local_settings({"ui": values}, self.tray.config_path)
+        except OSError:
+            pass
 
     # ---- content -------------------------------------------------------------------------
     def refresh(self) -> None:
@@ -145,11 +222,21 @@ class HomeWindow(QWidget):
         if listening:
             bits.append("listening now")
         self.subtitle.setText("  ·  ".join(bits))
+        self._notes = all_notes(self.tray.config.notes_path, limit=200)
         self._fill_today(meetings, now)
         self._fill_setup()
-        self._fill_todos()
+        self.refresh_tasks()
         self._fill_coach()
         self._fill_notes()
+
+    def refresh_tasks(self) -> None:
+        self.task_list.refresh()
+        mine = self.tray.todos.open_mine()
+        today = datetime.now().date().isoformat()
+        late = sum(1 for t in mine if t.due and t.due < today)
+        self.side_tabs.setTabText(0, f"To-dos ({len(mine)})" if mine else "To-dos")
+        self.strip_count.setText(f"{len(mine)}\nto-do" + ("s" if len(mine) != 1 else "") +
+                                 (f"\n{late} late" if late else "") if mine else "")
 
     def _fill_today(self, meetings: list[Meeting], now: datetime) -> None:
         _clear(self.today_lay)
@@ -159,11 +246,11 @@ class HomeWindow(QWidget):
             b = QPushButton("Connect Google Calendar", objectName="PrimaryButton")
             b.clicked.connect(lambda: self.tray.open_settings("calendar"))
             self.today_lay.addWidget(b, 0, Qt.AlignLeft)
-            self._fill_detail(None)
+            self._fill_agenda(None)
             return
         if not meetings:
             self.today_lay.addWidget(_label("No meetings on your calendar for the rest of today.", "Subtitle"))
-            self._fill_detail(None)
+            self._fill_agenda(None)
             return
         group = QButtonGroup(self.today_card)
         group.setExclusive(True)
@@ -183,42 +270,29 @@ class HomeWindow(QWidget):
             group.addButton(b)
             self.today_lay.addWidget(b)
         sel = next((m for m in meetings if m.id == self.selected_id), None)
-        self._fill_detail(sel)
+        self._fill_agenda(sel)
 
     def _select(self, m: Meeting) -> None:
         self.selected_id = m.id
-        self._fill_detail(m)
+        self._fill_agenda(m)
+        self.main_tabs.setCurrentIndex(0)
 
-    def _fill_detail(self, m: Meeting | None) -> None:
-        _clear(self.detail_lay)
+    def _fill_agenda(self, m: Meeting | None) -> None:
+        lay = self.agenda_lay
+        _clear(lay)
         if m is None:
-            self.detail_lay.addWidget(QLabel("AGENDA", objectName="SectionLabel"))
-            self.detail_lay.addWidget(_label("Pick a meeting to see its agenda and who is coming.", "Subtitle"))
-            self.detail_lay.addStretch()
+            lay.addWidget(_label("Pick a meeting to see its agenda, who is coming, and what happened last time.",
+                                 "Subtitle"))
+            lay.addStretch()
             return
-        self.detail_lay.addWidget(QLabel(m.title, objectName="Title", wordWrap=True))
+        lay.addWidget(QLabel(m.title, objectName="Title", wordWrap=True))
         sub = m.when() + (f"  ·  {m.client}" if m.client not in ("Unsorted", "Other") else "") + \
             (f"  ·  {m.kind}" if m.kind else "")
-        self.detail_lay.addWidget(_label(sub, "Subtitle"))
+        lay.addWidget(_label(sub, "Subtitle"))
         if m.external:
-            self.detail_lay.addWidget(_label("With: " + ", ".join(p.name for p in m.external)))
+            lay.addWidget(_label("With: " + ", ".join(p.name for p in m.external)))
         if m.internal:
-            self.detail_lay.addWidget(_label("Us: " + ", ".join(p.name for p in m.internal), "Subtitle"))
-        self.detail_lay.addSpacing(6)
-        self.detail_lay.addWidget(QLabel("AGENDA", objectName="SectionLabel"))
-        if m.agenda:
-            for a in m.agenda:
-                self.detail_lay.addWidget(_label(f"•  {a}"))
-        else:
-            self.detail_lay.addWidget(_label("No agenda in the invite. Decide what you need out of this meeting "
-                                             "before it starts.", "Subtitle"))
-        goals = self._goals()
-        if goals:
-            self.detail_lay.addSpacing(6)
-            self.detail_lay.addWidget(QLabel("YOUR GOALS FROM LAST REVIEW", objectName="SectionLabel"))
-            for g in goals:
-                self.detail_lay.addWidget(_label(f"→  {g}"))
-        self.detail_lay.addStretch()
+            lay.addWidget(_label("Us: " + ", ".join(p.name for p in m.internal), "Subtitle"))
         row = QHBoxLayout()
         start = QPushButton("Start listening", objectName="PrimaryButton")
         start.clicked.connect(lambda: self.tray.start_listening(m))
@@ -229,7 +303,44 @@ class HomeWindow(QWidget):
             join.clicked.connect(lambda: (QDesktopServices.openUrl(QUrl(m.join_url)), self.tray.start_listening(m)))
             row.addWidget(join)
         row.addStretch()
-        self.detail_lay.addLayout(row)
+        lay.addLayout(row)
+        lay.addSpacing(6)
+        lay.addWidget(QLabel("AGENDA", objectName="SectionLabel"))
+        if m.agenda:
+            for a in m.agenda:
+                lay.addWidget(_label(f"•  {a}"))
+        else:
+            lay.addWidget(_label("No agenda in the invite. Decide what you need out of this meeting before it "
+                                 "starts.", "Subtitle"))
+
+        # Catch up: what happened the last times with these people.
+        related = related_notes(self._notes, m, limit=3, me=self.tray.config.suggestions.my_name)
+        lay.addSpacing(8)
+        lay.addWidget(QLabel("LAST TIME WITH THEM", objectName="SectionLabel"))
+        if not related:
+            lay.addWidget(_label("No earlier notes with these people yet.", "Subtitle"))
+        for n in related:
+            when = f"{n.when:%a %d %b}" if n.when else ""
+            head = QPushButton(f"{n.label}   ·   {when}" + (f"   ·   {n.job.split(' - ')[0]}" if n.job else ""),
+                               objectName="NoteLink")
+            head.setToolTip("Read these notes")
+            head.clicked.connect(lambda _=False, n=n: self.tray.show_notes(str(n.path)))
+            lay.addWidget(head)
+            for s in n.summary[:3]:
+                lay.addWidget(_label(f"•  {s}", "Subtitle"))
+            if n.actions:
+                lay.addWidget(_label("To-dos then: " + "; ".join(a.split(" _(")[0] for a in n.actions[:3]),
+                                     "Subtitle"))
+            if not n.summary and not n.actions:
+                lay.addWidget(_label("(no summary saved for this one)", "Subtitle"))
+
+        goals = self._goals()
+        if goals:
+            lay.addSpacing(8)
+            lay.addWidget(QLabel("YOUR GOALS FROM LAST REVIEW", objectName="SectionLabel"))
+            for g in goals:
+                lay.addWidget(_label(f"→  {g}"))
+        lay.addStretch()
 
     def _goals(self) -> list[str]:
         r = self.tray.history.latest()
@@ -246,6 +357,7 @@ class HomeWindow(QWidget):
             boot = True
         refs = any(f.is_dir() and any(f.iterdir())
                    for f in reference_folders(cfg.notes_path, "", cfg.knowledge.folder_name) if f.exists())
+        cu = self.tray.catalog
         return [
             (cal_ok, "Connect your Google Calendar",
              cal.status if cal.configured else "For reminders, agendas and who's who", lambda: self.tray.open_settings("calendar")),
@@ -254,6 +366,10 @@ class HomeWindow(QWidget):
             (claude_ok, "Connect Claude",
              "For suggested replies and your performance reviews" if not claude_ok else claude_why,
              lambda: self.tray.open_settings("claude")),
+            (cu.connected, "Connect ClickUp",
+             f"{len([j for j in cu.jobs if not j.closed])} jobs" if cu.connected and cu.jobs
+             else "Pick jobs after meetings, file notes by job, send to-dos as tasks",
+             lambda: self.tray.open_settings("clickup")),
             (boot, "Start with Windows", "So reminders work without you starting it", self._install_startup),
             (refs, "Add reference documents (optional)", "Talking points, product facts: used in suggestions",
              self.tray.add_reference_docs),
@@ -267,54 +383,49 @@ class HomeWindow(QWidget):
 
     def _fill_setup(self) -> None:
         _clear(self.setup_lay)
-        self.setup_lay.addWidget(QLabel("GET SET UP", objectName="SectionLabel"))
         items = self._setup_items()
         todo = [i for i in items if not i[0]]
-        self.setup_card.setVisible(bool(todo))
-        for done, title, detail, action in items:
+        hidden = self.tray.config.ui.hide_setup
+        self.setup_card.setVisible(bool(todo) and not hidden)
+        self.setup_link.setVisible(bool(todo) and hidden)
+        self.setup_link.setText(f"Finish setting up ({len(todo)} left)")
+        if not todo or hidden:
+            return
+        top = QHBoxLayout()
+        top.addWidget(QLabel(f"GET SET UP  ·  {len(todo)} left", objectName="SectionLabel"))
+        top.addStretch()
+        close = QPushButton("✕", objectName="IconButton")
+        close.setToolTip("Hide this list (bring it back from the link below the panel, or Settings)")
+        close.clicked.connect(lambda: self.set_setup_hidden(True))
+        top.addWidget(close)
+        self.setup_lay.addLayout(top)
+        for done, title, detail, action in todo:      # only what's left: done items just take room
             row = QHBoxLayout()
-            row.addWidget(QLabel("✓" if done else "○", objectName="Done" if done else "Todo"), 0, Qt.AlignTop)
+            row.addWidget(QLabel("○", objectName="Todo"), 0, Qt.AlignTop)
             texts = QVBoxLayout()
             texts.setSpacing(0)
-            texts.addWidget(_label(title, "Title" if not done else "Body"))
+            texts.addWidget(_label(title, "Title"))
             texts.addWidget(_label(detail, "Subtitle"))
             row.addLayout(texts, 1)
-            if not done:
-                b = QPushButton("Set up")
-                b.clicked.connect(action)
-                row.addWidget(b, 0, Qt.AlignVCenter)
+            b = QPushButton("Set up", objectName="SmallButton")
+            b.clicked.connect(action)
+            row.addWidget(b, 0, Qt.AlignVCenter)
             self.setup_lay.addLayout(row)
 
-    def _fill_todos(self) -> None:
-        _clear(self.todo_lay)
-        self.todo_lay.addWidget(QLabel("MY TO-DOS", objectName="SectionLabel"))
-        items = self.tray.todos.open_mine()
-        self.todo_card.setVisible(bool(items))
-        for t in items[-12:]:
-            row = QHBoxLayout()
-            box = QCheckBox(t.text)
-            box.setToolTip(f"From {t.meeting}" + (f" · {t.job}" if t.job else "") + (f" · {t.created}" if t.created else "")
-                           + "\nTick when done")
-            box.toggled.connect(lambda on, i=t.id: (self.tray.todos.set_done(i, on), QTimer.singleShot(600, self.refresh)))
-            row.addWidget(box, 1)
-            sub = " · ".join(x for x in (t.client if t.client not in ("Internal", "Unsorted") else "", t.job) if x)
-            if sub:
-                row.addWidget(QLabel(sub, objectName="Subtitle"))
-            self.todo_lay.addLayout(row)
-
     def _fill_coach(self) -> None:
-        _clear(self.coach_lay)
-        self.coach_lay.addWidget(QLabel("HOW YOU'RE DOING", objectName="SectionLabel"))
+        lay = self.coach_lay
+        _clear(lay)
         hist = self.tray.history.reviews
         last = self.tray.last_engine
         if last is not None and last.transcript and last is not self.tray.reviewed_engine:
             b = QPushButton("Rate my last meeting", objectName="PrimaryButton")
             b.clicked.connect(self.tray.review_last)
-            self.coach_lay.addWidget(b, 0, Qt.AlignLeft)
+            lay.addWidget(b, 0, Qt.AlignLeft)
         if not hist:
-            self.coach_lay.addWidget(_label(
+            lay.addWidget(_label(
                 "No reviews yet. After your next meeting you'll get an honest score and three things to fix. "
                 "It will not be kind.", "Subtitle"))
+            lay.addStretch()
             return
         r = hist[-1]
         row = QHBoxLayout()
@@ -323,35 +434,44 @@ class HomeWindow(QWidget):
         texts.addWidget(_label(r.headline or "Numbers only (no Claude review)", "Title"))
         texts.addWidget(_label(f"{r.title}  ·  {r.when.replace('T', ' ')}", "Subtitle"))
         row.addLayout(texts, 1)
-        self.coach_lay.addLayout(row)
+        lay.addLayout(row)
         scores = [x.score for x in hist[-6:] if x.score is not None]
         if len(scores) >= 2:
             trend = "  →  ".join(f"{s:g}" for s in scores)
             delta = scores[-1] - scores[-2]
             word = "up" if delta > 0 else "down" if delta < 0 else "flat"
-            self.coach_lay.addWidget(_label(f"Last {len(scores)}: {trend}   ({word})", "Subtitle"))
+            lay.addWidget(_label(f"Last {len(scores)}: {trend}   ({word})", "Subtitle"))
         if r.goals:
-            self.coach_lay.addWidget(QLabel("NEXT MEETING, DO THIS", objectName="SectionLabel"))
+            lay.addWidget(QLabel("NEXT MEETING, DO THIS", objectName="SectionLabel"))
             for g in r.goals[:3]:
-                self.coach_lay.addWidget(_label(f"→  {g}"))
-        b = QPushButton("Open the full review")
+                lay.addWidget(_label(f"→  {g}"))
+        b = QPushButton("Open the full review", objectName="SmallButton")
         b.clicked.connect(lambda: self.tray.show_review(r))
-        self.coach_lay.addWidget(b, 0, Qt.AlignLeft)
+        lay.addWidget(b, 0, Qt.AlignLeft)
+        lay.addStretch()
 
     def _fill_notes(self) -> None:
-        _clear(self.notes_lay)
-        self.notes_lay.addWidget(QLabel("RECENT NOTES", objectName="SectionLabel"))
-        files = recent_notes(self.tray.config.notes_path)
-        if not files:
-            self.notes_lay.addWidget(_label("Notes from your meetings will show up here.", "Subtitle"))
+        lay = self.notes_lay
+        _clear(lay)
+        if not self._notes:
+            lay.addWidget(_label("Notes from your meetings will show up here.", "Subtitle"))
+            lay.addStretch()
             return
-        for p in files:
-            when = datetime.fromtimestamp(p.stat().st_mtime)
-            folder = p.parent.name if p.parent != self.tray.config.notes_path else ""
-            b = QPushButton(f"{p.stem}" + (f"   ·   {folder}" if folder else ""), objectName="NoteLink")
-            b.setToolTip(f"{p}\nSaved {when:%d %b %H:%M}")
-            b.clicked.connect(lambda _=False, p=p: QDesktopServices.openUrl(QUrl.fromLocalFile(str(p))))
-            self.notes_lay.addWidget(b)
+        for n in self._notes[:15]:
+            when = f"{n.when:%a %d %b · %H:%M}" if n.when else ""
+            sub = "  ·  ".join(x for x in (when, n.client, n.job.split(" - ")[0] if n.job else "") if x)
+            b = QPushButton(n.label, objectName="NoteLink")
+            b.setToolTip("Read these notes")
+            b.clicked.connect(lambda _=False, n=n: self.tray.show_notes(str(n.path)))
+            lay.addWidget(b)
+            lay.addWidget(_label(sub, "Subtitle"))
+            if n.summary:
+                lay.addWidget(_label("•  " + n.summary[0], "Body"))
+            lay.addSpacing(4)
+        more = QPushButton("All notes…", objectName="SmallButton")
+        more.clicked.connect(lambda: self.tray.show_notes())
+        lay.addWidget(more, 0, Qt.AlignLeft)
+        lay.addStretch()
 
     # ---- actions ---------------------------------------------------------------------------
     def _listen_now(self) -> None:

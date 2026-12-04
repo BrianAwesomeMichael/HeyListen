@@ -28,6 +28,13 @@ MODEL_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-rec
 MIN_MATCH_S = 0.8        # shorter audio is not identified at all
 MAX_CENTROID_COUNT = 40  # keeps the session voice adapting slowly
 MAX_SAVED_PER_PERSON = 20
+# A voiceprint from 1-2 s of speech is noisy: on a two-person call it made nine
+# "people" out of one. Only longer lines may start a new voice; a short line that
+# matches nobody well goes to the closest voice if it is roughly similar.
+NEW_VOICE_S = 2.5
+NEW_VOICE_MARGIN = 0.05  # a new voice also needs to be clearly below the threshold
+LOOSE_MATCH = 0.2        # short lines: accept the closest voice down to threshold - this
+MERGE_MARGIN = 0.10      # two voices this far above the threshold are one person: merge them
 
 
 def _unit(v: np.ndarray) -> np.ndarray:
@@ -115,6 +122,7 @@ class SessionSpeaker:
     source: str = ""          # voice | intro | answered | you | mic-you
     voice_checks: int = 0
     channel: str = ""         # audio source this voice was heard on: mic | system
+    merged_into: int | None = None   # turned out to be the same person as this speaker
 
     @property
     def centroid(self) -> np.ndarray:
@@ -143,6 +151,25 @@ class SpeakerTracker:
     def threshold(self, source: str) -> float:
         return self.cfg.call_match_threshold if source == "system" else self.cfg.match_threshold
 
+    def root(self, sid: int | None) -> SessionSpeaker | None:
+        """The speaker a (possibly merged) id now belongs to."""
+        sp = self.speakers.get(sid) if sid is not None else None
+        while sp is not None and sp.merged_into is not None:
+            sp = self.speakers.get(sp.merged_into)
+        return sp
+
+    def _event(self, sp: SessionSpeaker, as_id: int | None = None) -> SpeakerUpdate:
+        ev = sp.update_event()
+        return ev if as_id is None else SpeakerUpdate(as_id, ev.label, ev.name, ev.status, ev.source)
+
+    def _announce(self, sp: SessionSpeaker) -> None:
+        """Publish a speaker's name, and the same for every voice merged into it (so
+        their earlier lines are relabelled too)."""
+        self.publish(self._event(sp))
+        for o in self.speakers.values():
+            if o is not sp and self.root(o.id) is sp:
+                self.publish(self._event(sp, o.id))
+
     def me_speaker(self, name: str) -> int:
         """The fixed speaker for your own mic on a call (no voice matching needed)."""
         with self._lock:
@@ -158,6 +185,11 @@ class SpeakerTracker:
             self.publish(sp.update_event())
             return sp.id
 
+    def _candidates(self, source: str) -> list[SessionSpeaker]:
+        return [sp for sp in self.speakers.values()
+                if sp.source != "mic-you" and sp.merged_into is None
+                and not (source and sp.channel and sp.channel != source)]
+
     def identify(self, audio: np.ndarray, commit: bool, source: str = "") -> int | None:
         """Speaker id for this audio. commit=True (finished lines) may create a
         new speaker and teaches the session voice; partial lines only peek.
@@ -169,16 +201,15 @@ class SpeakerTracker:
             return None
         emb = self.embedder.embed(audio if commit else audio[-4 * SR:])
         need = self.threshold(source)
+        secs = len(audio) / SR
         with self._lock:
             best, best_sim = None, -1.0
-            for sp in self.speakers.values():
-                if sp.source == "mic-you" or (source and sp.channel and sp.channel != source):
-                    continue
+            for sp in self._candidates(source):
                 sim = float(sp.centroid @ emb)
                 if sim > best_sim:
                     best, best_sim = sp, sim
             if commit:
-                log.info("Voice [%s] %.1fs: best %s sim %.2f (need %.2f)", source or "?", len(audio) / SR,
+                log.info("Voice [%s] %.1fs: best %s sim %.2f (need %.2f)", source or "?", secs,
                          best.label if best else "-", best_sim, need)
 
             if best is not None and best_sim >= need:
@@ -190,10 +221,16 @@ class SpeakerTracker:
                         best.count += 1
                     else:
                         best.sum = best.sum * (1 - 1 / best.count) + emb
+                    self._merge_similar(best)
+                    best = self.root(best.id)
                 if commit:
                     self._check_voicebook(best)
                 return best.id
-            if not commit or len(audio) < self.cfg.min_new_speaker_s * SR:
+            new_ok = best is None or (secs >= max(NEW_VOICE_S, self.cfg.min_new_speaker_s)
+                                      and best_sim < need - NEW_VOICE_MARGIN)
+            if best is not None and not new_ok and best_sim >= need - LOOSE_MATCH:
+                return best.id          # short or borderline: probably the closest voice; don't learn from it
+            if not commit or not new_ok or secs < self.cfg.min_new_speaker_s:
                 return None
             sp = SessionSpeaker(id=len(self.speakers) + 1, sum=emb.copy(), channel=source)
             self.speakers[sp.id] = sp
@@ -201,6 +238,37 @@ class SpeakerTracker:
                 self.publish(sp.update_event())
             return sp.id
 
+    # ---- merging ------------------------------------------------------------------
+    def _merge_similar(self, sp: SessionSpeaker) -> None:
+        """A voice that has settled may turn out to be someone we already have."""
+        if sp.count < 2:
+            return
+        need = min(self.threshold(sp.channel) + MERGE_MARGIN, 0.9)
+        for o in self._candidates(sp.channel):
+            if o is sp or o.count < 2:
+                continue
+            if sp.name and o.name and sp.status == o.status == "named" and sp.name != o.name:
+                continue        # two people the user (or an intro) named differently
+            sim = float(o.centroid @ sp.centroid)
+            if sim >= need:
+                keep, drop = (o, sp) if o.id < sp.id else (sp, o)
+                self.merge(drop.id, keep.id, f"sim {sim:.2f}")
+                return
+
+    def merge(self, drop_id: int, keep_id: int, why: str = "") -> None:
+        with self._lock:
+            drop, keep = self.root(drop_id), self.root(keep_id)
+            if drop is None or keep is None or drop is keep:
+                return
+            log.info("Merged %s into %s (%s)", drop.label, keep.label, why)
+            keep.sum = keep.sum + drop.sum
+            keep.count = min(keep.count + drop.count, MAX_CENTROID_COUNT)
+            if keep.status != "named" and drop.status in ("named", "tentative"):
+                keep.name, keep.status, keep.source = drop.name, drop.status, drop.source
+            drop.merged_into = keep.id
+            self._announce(keep)
+
+    # ---- voice book -----------------------------------------------------------------
     def _check_voicebook(self, sp: SessionSpeaker) -> bool:
         """Recognize a saved voice. Checked for the first few lines of a speaker,
         while the session voice is still settling."""
@@ -208,8 +276,14 @@ class SpeakerTracker:
             return False
         sp.voice_checks += 1
         name, sim = self.voicebook.match(sp.centroid)
-        taken = any(o.name == name and o.status == "named" and o is not sp for o in self.speakers.values())
-        if name and sim >= max(self.cfg.known_threshold, self.threshold(sp.channel)) and not taken:
+        taken = next((o for o in self.speakers.values() if o.name == name and o.status == "named"
+                      and o.merged_into is None and o is not sp), None)
+        if name and sim >= max(self.cfg.known_threshold, self.threshold(sp.channel)):
+            if taken is not None and taken.channel == sp.channel and taken.source != "mic-you":
+                self.merge(sp.id, taken.id, f"both sound like saved voice {name}")
+                return True
+            if taken is not None:
+                return False
             full = self.resolve(name)
             if full != name and self.cfg.remember_voices:
                 # Saved as "Jamie", and today's invite has "Jaymi Lopez": same person, better name.
@@ -218,40 +292,53 @@ class SpeakerTracker:
                 name = full
             log.info("%s recognized as %s (sim %.2f)", sp.label, name, sim)
             sp.name, sp.status, sp.source = name, "named", "voice"
-            self.publish(sp.update_event())
+            self._announce(sp)
             return True
         return False
 
     # ---- naming -------------------------------------------------------------
     def name_of(self, sid: int | None) -> str | None:
-        sp = self.speakers.get(sid) if sid is not None else None
+        sp = self.root(sid)
         return sp.name if sp and sp.status == "named" else None
 
     def set_name(self, sid: int, name: str | None, status: str = "named", source: str = "you") -> None:
         with self._lock:
-            sp = self.speakers.get(sid)
+            sp = self.root(sid)
             if sp is None:
                 return
             name = (name or "").strip() or None
-            if source == "you" and sp.status == "named" and sp.name and name and self.cfg.remember_voices:
+            if source == "you" and sp.status == "named" and sp.name and name and self.cfg.remember_voices \
+                    and sp.source != "mic-you":
                 # The user corrected a confirmed name: it is a spelling fix, not a new person.
                 self.voicebook.rename(sp.name, name)
             if sp.source == "mic-you":     # your own mic: just a label, no voiceprint to save
                 sp.name = name or "Me"
                 self.publish(sp.update_event())
                 return
+            if name and status == "named":
+                # Two voices given the same name in this meeting are one person.
+                same = next((o for o in self._candidates(sp.channel)
+                             if o is not sp and o.name == name and o.status == "named"), None)
+                if same is not None:
+                    keep, drop = (same, sp) if same.id < sp.id else (sp, same)
+                    keep.name, keep.status, keep.source = name, "named", source
+                    self.merge(drop.id, keep.id, f"both named {name}")
+                    if self.cfg.remember_voices:
+                        self.voicebook.add(name, keep.centroid)
+                    return
             sp.name = name
             sp.status = status if name else "unknown"
             sp.source = source if name else ""
             if name and status == "named" and self.cfg.remember_voices:
                 self.voicebook.add(name, sp.centroid)
-            self.publish(sp.update_event())
+            self._announce(sp)
 
     def apply_guess(self, sid: int, name: str, confirmed: bool) -> None:
         with self._lock:
-            sp = self.speakers.get(sid)
+            sp = self.root(sid)
             if sp is None or sp.status == "named":
                 return  # a confirmed name (yours, an intro, or a known voice) always wins
+            sid = sp.id
             if confirmed:
                 self.set_name(sid, name, "named", "intro")
             elif any(o.name == name and o.status == "named" for o in self.speakers.values()):
@@ -273,5 +360,6 @@ class SpeakerTracker:
             return
         with self._lock:
             for sp in self.speakers.values():
-                if sp.status == "named" and sp.name and sp.count >= 3:
+                if sp.status == "named" and sp.name and sp.count >= 3 and sp.merged_into is None \
+                        and sp.source != "mic-you":
                     self.voicebook.add(sp.name, sp.centroid)

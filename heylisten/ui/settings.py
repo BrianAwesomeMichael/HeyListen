@@ -12,7 +12,7 @@ from PySide6.QtCore import QObject, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
-    QScrollArea, QVBoxLayout, QWidget,
+    QScrollArea, QSpinBox, QVBoxLayout, QWidget,
 )
 
 from .. import startup
@@ -126,6 +126,8 @@ class SettingsDialog(QDialog):
         self.resize(640, 760)
         self._result = _Result()
         self._result.done.connect(self._show_test)
+        self._cu_result = _Result()
+        self._cu_result.done.connect(self._clickup_checked)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -214,6 +216,52 @@ class SettingsDialog(QDialog):
         lay.addLayout(row)
         self._update_history()
 
+        lay.addWidget(_section("CLICKUP (JOBS AND TASKS)"))
+        lay.addWidget(_help(
+            "Your jobs come from ClickUp (one list per job, like <i>ACM101 - Lobby Video Wall</i>), so after a "
+            "meeting you pick the job and its notes go in that client's folder. Your to-dos can be added there as "
+            "tasks. To connect: in ClickUp click your avatar → <b>Settings</b> → <b>Apps</b> → <b>Generate</b> "
+            "an API token, copy it and paste it here. It is kept in Windows' password store, not in a file. "
+            "Only job names and the tasks you send go between ClickUp and this PC."))
+        row = QHBoxLayout()
+        from ..core import credentials
+        self.cu_token = QLineEdit(placeholderText="pk_…  (paste your ClickUp API token)")
+        self.cu_token.setEchoMode(QLineEdit.Password)
+        row.addWidget(self.cu_token, 1)
+        self.cu_connect = QPushButton("Connect")
+        self.cu_connect.clicked.connect(self._connect_clickup)
+        row.addWidget(self.cu_connect)
+        lay.addLayout(row)
+        row = QHBoxLayout()
+        self.cu_status = _help("")
+        row.addWidget(self.cu_status, 1)
+        self.cu_open = QPushButton("Open ClickUp settings")
+        self.cu_open.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(credentials.CLICKUP_TOKEN_URL)))
+        row.addWidget(self.cu_open)
+        self.cu_disconnect = QPushButton("Disconnect")
+        self.cu_disconnect.clicked.connect(self._disconnect_clickup)
+        row.addWidget(self.cu_disconnect)
+        lay.addLayout(row)
+        self._update_clickup()
+
+        lay.addWidget(_section("TO-DOS"))
+        form = QFormLayout()
+        self.due_days = QSpinBox()
+        self.due_days.setRange(0, 30)
+        self.due_days.setValue(config.todos.default_days)
+        self.due_days.setSuffix(" working day(s) after the meeting")
+        form.addRow("Due by default", self.due_days)
+        lay.addLayout(form)
+        lay.addWidget(_help("Used when nobody said a deadline. When someone does (\"by Friday\"), that date is used."))
+        self.cu_add = QCheckBox("After a meeting, add my to-dos to ClickUp (in the job's list)")
+        self.cu_add.setChecked(config.clickup.add_my_todos)
+        lay.addWidget(self.cu_add)
+
+        lay.addWidget(_section("HOME WINDOW"))
+        self.show_setup = QCheckBox("Show the \"Get set up\" list")
+        self.show_setup.setChecked(not config.ui.hide_setup)
+        lay.addWidget(self.show_setup)
+
         lay.addWidget(_section("NOTES"))
         row = QHBoxLayout()
         self.default_notes = (dropbox_folder() or documents_folder()) / "Meeting Notes"
@@ -223,7 +271,7 @@ class SettingsDialog(QDialog):
         browse.clicked.connect(self._browse)
         row.addWidget(browse)
         lay.addLayout(row)
-        lay.addWidget(_help("Each client gets its own folder inside this one."))
+        lay.addWidget(_help("Each client gets its own folder inside this one, with a folder per job."))
         self.startup = QCheckBox("Start HeyListen when Windows starts (quietly, in the tray)")
         self.startup.setChecked((startup.startup_folder() / startup.SHORTCUT).exists()
                                 if os.environ.get("APPDATA") else False)
@@ -242,12 +290,58 @@ class SettingsDialog(QDialog):
         buttons.addWidget(save)
         outer.addLayout(buttons)
 
-        target = {"calendar": self.ics, "name": self.my_name}.get(focus)
+        target = {"calendar": self.ics, "name": self.my_name, "clickup": self.cu_token}.get(focus)
         if target is not None:
             target.setFocus()
         if focus == "claude" and not Claude(config.cloud).available()[0]:
             from PySide6.QtCore import QTimer
             QTimer.singleShot(0, self._sign_in)
+
+    # ---- ClickUp ------------------------------------------------------------------------------
+    def _update_clickup(self, text: str = "", ok: bool | None = None) -> None:
+        from ..core import credentials
+        saved = bool(credentials.get_secret(credentials.CLICKUP))
+        if not text:
+            text = "✓ Connected." if saved else "Not connected."
+            ok = saved
+        self.cu_status.setText(text)
+        self.cu_status.setStyleSheet(f"color:{theme.ACCENT_TEXT if ok else theme.ERROR if text.startswith('✗') else theme.TEXT_MUTED};")
+        self.cu_disconnect.setVisible(saved)
+        self.cu_connect.setText("Change token" if saved else "Connect")
+
+    def _connect_clickup(self) -> None:
+        token = self.cu_token.text().strip()
+        if not token:
+            self.cu_token.setFocus()
+            self._update_clickup("Paste the token first (ClickUp → Settings → Apps).", False)
+            return
+        self.cu_connect.setEnabled(False)
+        self.cu_status.setText("Checking with ClickUp…")
+
+        def work():
+            from ..core.clickup import check_token
+            ok, msg = check_token(token)
+            if ok:
+                from ..core import credentials
+                if not credentials.set_secret(credentials.CLICKUP, token):
+                    ok, msg = False, "Couldn't save the token in the Windows password store."
+            self._cu_result.done.emit(("✓ " if ok else "✗ ") + msg, ok)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _clickup_checked(self, text: str, ok: bool) -> None:
+        self.cu_connect.setEnabled(True)
+        if ok:
+            self.cu_token.clear()
+            tray = getattr(self.parent(), "tray", None)
+            if tray is not None:
+                tray.sync_jobs(force=True)
+        self._update_clickup(text, ok)
+
+    def _disconnect_clickup(self) -> None:
+        from ..core import credentials
+        credentials.delete_secret(credentials.CLICKUP)
+        self._update_clickup()
 
     # ---- review history -------------------------------------------------------------------
     def _history(self):
@@ -347,6 +441,9 @@ class SettingsDialog(QDialog):
             "coach": {"after_meeting": self.coach.currentData()},
             "notes": {"folder": notes_value},
             "speakers": {"mic_is_me": "auto" if self.headset.isChecked() else "never"},
+            "todos": {"default_days": self.due_days.value()},
+            "clickup": {"add_my_todos": self.cu_add.isChecked()},
+            "ui": {"hide_setup": not self.show_setup.isChecked()},
         }
         if self.config.cloud.api_key and get_key():
             updates["cloud"] = {"api_key": ""}   # moved to the password store: take it out of the file

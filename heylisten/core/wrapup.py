@@ -20,6 +20,7 @@ from .redact import Redactor
 log = logging.getLogger(__name__)
 
 SYSTEM = """You write the wrap-up of a work meeting. Where the user works: {about}.
+The meeting was on {today}.
 The transcript is machine speech recognition and has errors and repeated words; read through them. "Me" is \
 the user; Person A, Person B, Speaker N are others; [NAME], [DATE], [ID] are removed details.
 
@@ -32,11 +33,12 @@ Answer in Markdown, exactly in this shape:
 - One bullet per decision actually made, or "- None".
 
 ## Action items
-- [Owner] what they will do (by when, if said)
+- [Owner] what they will do (due: YYYY-MM-DD)
 
 Owner is Me, a Person letter, Speaker N, or Team. Only real commitments or requests (someone said they will \
-do it, or was asked and agreed). Include what Me committed to even if said casually ("I'll send that"). If \
-there are none, write "- None".
+do it, or was asked and agreed). Include what Me committed to even if said casually ("I'll send that"). \
+Add "(due: YYYY-MM-DD)" only when a deadline was said ("by Friday", "end of next week", "tomorrow"): \
+turn it into a date from the meeting date. No deadline said: leave it off. If there are none, write "- None".
 
 ## Job
 One line: the project or job this meeting was mostly about, using the name people used (for example \
@@ -54,6 +56,21 @@ class Todo:
     client: str = ""
     job: str = ""
     created: str = ""
+    due: str = ""             # YYYY-MM-DD
+    due_said: bool = False    # the deadline was said in the meeting (not the default turnaround)
+    job_id: str = ""          # ClickUp list id of the job
+    clickup_id: str = ""      # the ClickUp task, once sent
+    clickup_url: str = ""
+    notes: str = ""           # path of the meeting's notes file
+
+
+DUE_RE = re.compile(r"\s*\((?:due|by)[:\s]*(\d{4}-\d{2}-\d{2})\)\s*\.?\s*$", re.I)
+
+
+def split_due(task: str) -> tuple[str, str]:
+    m = DUE_RE.search(task)
+    return (task[:m.start()].rstrip(" .") + ("." if task[:m.start()].rstrip().endswith(".") else ""), m.group(1)) \
+        if m else (task, "")
 
 
 @dataclass
@@ -82,14 +99,15 @@ def parse_wrapup(text: str, me_names: set[str]) -> WrapUp:
         if task.lower().rstrip(".") == "none":
             continue
         mine = owner.lower() == "me" or owner.split()[0].lower() in me_names
-        w.todos.append(Todo(next(ids), task, owner, mine))
+        task, due = split_due(task)
+        w.todos.append(Todo(next(ids), task, "Me" if mine else owner, mine, due=due, due_said=bool(due)))
     job = sections.get("job", "").strip().splitlines()
     w.job = job[0].strip(" -*.\"") if job and job[0].strip().lower().rstrip(".") != "unknown" else ""
     return w
 
 
 def make_wrapup(lines: list[TLine], meeting, claude, redactor: Redactor, names: set[str], me: str,
-                about: str = "") -> WrapUp:
+                about: str = "", when=None) -> WrapUp:
     """Blocking. Without Claude, returns an empty wrap-up with the reason in .error."""
     ok, why = claude.available() if claude else (False, "No Claude client")
     if not ok:
@@ -103,7 +121,10 @@ def make_wrapup(lines: list[TLine], meeting, claude, redactor: Redactor, names: 
     prompt = "\n\n".join(head + [f"Transcript:\n{transcript}", "Write the wrap-up."])
     from .terms import DEFAULT_ABOUT
     try:
-        text = restore.restore(claude.complete(SYSTEM.format(about=about or DEFAULT_ABOUT), prompt,
+        from datetime import datetime
+        when = when or datetime.now()
+        system = SYSTEM.format(about=about or DEFAULT_ABOUT, today=f"{when:%A %Y-%m-%d}")
+        text = restore.restore(claude.complete(system, prompt,
                                                max_tokens=6000, effort="low", timeout=150))
     except Exception as exc:
         from .errors import report
@@ -118,7 +139,7 @@ def wrapup_markdown(w: WrapUp, todos: list[Todo]) -> str:
         out.append(w.summary.strip())
     if todos:
         items = [f"- [{'x' if t.done else ' '}] {t.text}" + (f" _({t.owner})_" if t.owner and not t.mine else "")
-                 for t in todos]
+                 + (f" · due {t.due}" if t.due else "") for t in todos]
         out.append("## Action items\n" + "\n".join(items))
     return "\n\n".join(out)
 
@@ -159,10 +180,17 @@ class TodoList:
             self._save()
 
     def set_done(self, todo_id: int, done: bool) -> None:
+        self.update(todo_id, done=done)
+
+    def get(self, todo_id: int) -> Todo | None:
+        return next((t for t in self.items if t.id == todo_id), None)
+
+    def update(self, todo_id: int, **changes) -> None:
         with self._lock:
             for t in self.items:
                 if t.id == todo_id:
-                    t.done = done
+                    for k, v in changes.items():
+                        setattr(t, k, v)
             self._save()
 
     def remove(self, todo_id: int) -> None:
@@ -171,7 +199,14 @@ class TodoList:
             self._save()
 
     def open_mine(self) -> list[Todo]:
-        return [t for t in self.items if t.mine and not t.done]
+        return sorted((t for t in self.items if t.mine and not t.done), key=lambda t: (t.due or "9999", t.id))
+
+    def owners(self) -> list[str]:
+        """Other people with to-dos (what you're waiting on)."""
+        return list(dict.fromkeys(t.owner for t in self.items if not t.mine and t.owner))
+
+    def for_meeting(self, notes: str) -> list[Todo]:
+        return [t for t in self.items if notes and t.notes == notes]
 
 
 class JobBook:

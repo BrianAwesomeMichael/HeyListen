@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from ..config import Config, load_config
 from ..core.calendar import CalendarService, reminder_due
+from ..core.clickup import JobCatalog, send_todo
 from ..core.coach import CoachHistory
 from ..core.wrapup import JobBook, TodoList
 from ..core.engine import Engine, build_sources
@@ -118,6 +119,8 @@ class ReminderCard(QWidget):
 
 class TrayApp(QObject):
     refreshed = Signal()
+    jobs_synced = Signal(str)
+    todo_sent = Signal(int, bool, str, str, str)
 
     def __init__(self, app: QApplication, config: Config, config_path: Path | None = None, start: str = "show"):
         super().__init__()
@@ -129,6 +132,10 @@ class TrayApp(QObject):
         self.history = CoachHistory(config.data_path / "coaching.json")
         self.todos = TodoList(config.data_path / "todos.json")
         self.jobs = JobBook(config.data_path / "jobs.json")
+        self.catalog = JobCatalog(config.clickup, config.data_path)   # jobs from ClickUp (cached)
+        self.tasks_window = None
+        self.notes_window = None
+        self._syncing = False
         self.runner = WhisperRunner(config.stt)       # loaded on first use, then reused
         self.engine: Engine | None = None
         self.last_engine: Engine | None = None        # the meeting that just ended, for "Rate my last meeting"
@@ -149,6 +156,8 @@ class TrayApp(QObject):
         self.tray.setContextMenu(self.menu)
         self.tray.activated.connect(self._activated)
         self.refreshed.connect(self.on_refreshed)
+        self.jobs_synced.connect(self._jobs_synced)
+        self.todo_sent.connect(self._todo_sent)
         self.build_menu()
         self.tray.show()
 
@@ -159,6 +168,10 @@ class TrayApp(QObject):
         self.poll.timeout.connect(self.refresh_calendar)
         self.poll.start(int(max(1.0, config.calendar.poll_minutes) * 60_000))
         QTimer.singleShot(300, self.refresh_calendar)
+        self.job_timer = QTimer(self)
+        self.job_timer.timeout.connect(self.sync_jobs)
+        self.job_timer.start(10 * 60_000)
+        QTimer.singleShot(2000, self.sync_jobs)
         if start == "show":
             QTimer.singleShot(0, self.show_home)
         elif start == "settings":
@@ -223,9 +236,79 @@ class TrayApp(QObject):
         w.raise_()
         w.activateWindow()
 
+    def show_tasks(self) -> None:
+        from .tasks import TasksWindow
+
+        if self.tasks_window is None or not _exists(self.tasks_window):
+            self.tasks_window = TasksWindow(self)
+        self.tasks_window.refresh()
+        self.tasks_window.showNormal()
+        self.tasks_window.raise_()
+        self.tasks_window.activateWindow()
+
+    def show_notes(self, path: str = "") -> None:
+        from .notes_view import NotesWindow
+
+        if self.notes_window is None or not _exists(self.notes_window):
+            self.notes_window = NotesWindow(self, path)
+        else:
+            self.notes_window.select(path)
+        self.notes_window.showNormal()
+        self.notes_window.raise_()
+        self.notes_window.activateWindow()
+
+    def todos_changed(self) -> None:
+        """A to-do was added, ticked or changed somewhere: update every place that shows them."""
+        if self.home is not None and self.home.isVisible():
+            self.home.refresh_tasks()
+        if self.tasks_window is not None and _alive(self.tasks_window):
+            self.tasks_window.refresh()
+
+    # ---- ClickUp -----------------------------------------------------------------------------
+    def sync_jobs(self, force: bool = False) -> None:
+        if self._syncing or not self.catalog.connected or not (force or self.catalog.due_for_sync()):
+            return
+        self._syncing = True
+
+        def work():
+            try:
+                msg = self.catalog.sync()
+            finally:
+                self._syncing = False
+            self.jobs_synced.emit(msg)
+
+        threading.Thread(target=work, name="clickup", daemon=True).start()
+
+    def _jobs_synced(self, msg: str) -> None:
+        log.info("ClickUp sync: %s", msg)
+        if self.home is not None and self.home.isVisible():
+            self.home.refresh()
+
+    def send_todos(self, todos: list) -> None:
+        """Add to-dos to ClickUp in the background; the to-do list remembers each task's link."""
+        todos = [t for t in todos if not t.clickup_id]
+        if not todos or not self.catalog.connected:
+            return
+
+        def work():
+            for t in todos:
+                ok, msg, tid, url = send_todo(self.catalog, t)
+                self.todo_sent.emit(t.id, ok, msg, tid, url)
+
+        threading.Thread(target=work, name="clickup-send", daemon=True).start()
+
+    def _todo_sent(self, todo_id: int, ok: bool, msg: str, tid: str, url: str) -> None:
+        if ok:
+            self.todos.update(todo_id, clickup_id=tid, clickup_url=url)
+            self.todos_changed()
+        else:
+            self.tray.showMessage("Couldn't add to ClickUp", msg, QSystemTrayIcon.Warning, 6000)
+
     def reload_config(self) -> None:
         self.config = load_config(self.config_path)
         self.calendar = CalendarService(self.config)
+        self.catalog.cfg = self.config.clickup
+        self.sync_jobs()
         self.poll.start(int(max(1.0, self.config.calendar.poll_minutes) * 60_000))
         self.build_menu()
         self.refresh_calendar()
@@ -331,8 +414,9 @@ class TrayApp(QObject):
         self.menu.addSeparator()
         if self.last_engine is not None and self.last_engine.transcript:
             self.menu.addAction("Rate my last meeting…", self.review_last)
+        self.menu.addAction("Tasks…", self.show_tasks)
+        self.menu.addAction("Meeting notes…", lambda: self.show_notes())
         self.menu.addAction("Add reference documents…", self.add_reference_docs)
-        self.menu.addAction("Open notes folder", self.open_notes)
         self.menu.addAction("Refresh calendar", self.refresh_calendar)
         self.menu.addAction("Settings…", lambda: self.open_settings())
         self.menu.addSeparator()
@@ -388,7 +472,14 @@ class TrayApp(QObject):
             if words < self.config.coach.min_my_words:
                 log.info("Not reviewing automatically: only %d words from you", words)
                 mode = "ask"
-        w = WrapUpWindow(self, engine, review_mode=mode)
+        try:
+            w = WrapUpWindow(self, engine, review_mode=mode)
+        except Exception as exc:
+            from ..core.errors import report
+            msg = report(log, exc, context="Wrap-up window")
+            self.tray.showMessage("Couldn't open the wrap-up", f"{msg} Your notes are saved.",
+                                  QSystemTrayIcon.Warning, 8000)
+            return
         self._keep(w)
         w.show()
         w.raise_()
@@ -407,7 +498,7 @@ class TrayApp(QObject):
 
     # ---- files ----------------------------------------------------------------------------
     def client_folders(self) -> list[str]:
-        names = [c.folder or c.name for c in self.config.clients]
+        names = [c.folder or c.name for c in self.config.clients] + self.catalog.clients()
         root = self.config.notes_path
         if root.exists():
             names += [p.name for p in root.iterdir() if p.is_dir() and not p.name.startswith(("_", "."))]
@@ -467,6 +558,14 @@ class TrayApp(QObject):
             self.window.close()
         self.tray.hide()
         self.app.quit()
+
+
+def _exists(w: QWidget) -> bool:
+    try:
+        w.isVisible()
+        return True
+    except RuntimeError:   # already deleted
+        return False
 
 
 def _alive(w: QWidget) -> bool:

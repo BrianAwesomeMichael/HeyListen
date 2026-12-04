@@ -1,4 +1,4 @@
-"""The Claude API key, kept in the system's password store (Windows Credential
+"""The Claude API key (and the ClickUp token), kept in the system's password store (Windows Credential
 Manager, macOS Keychain) instead of a settings file that Dropbox would sync."""
 
 from __future__ import annotations
@@ -19,6 +19,42 @@ def _keyring():
         return keyring
     except ImportError:
         return None
+
+
+CLICKUP = "clickup_token"
+CLICKUP_TOKEN_URL = "https://app.clickup.com/settings/apps"
+
+
+def get_secret(account: str) -> str:
+    kr = _keyring()
+    if kr is None:
+        return ""
+    try:
+        return kr.get_password(SERVICE, account) or ""
+    except Exception as exc:
+        log.warning("Could not read the saved %s: %s", account, exc)
+        return ""
+
+
+def set_secret(account: str, value: str) -> bool:
+    kr = _keyring()
+    if kr is None:
+        return False
+    try:
+        kr.set_password(SERVICE, account, value)
+        return True
+    except Exception as exc:
+        log.warning("Could not save the %s: %s", account, exc)
+        return False
+
+
+def delete_secret(account: str) -> None:
+    kr = _keyring()
+    if kr is not None:
+        try:
+            kr.delete_password(SERVICE, account)
+        except Exception:
+            pass
 
 
 def get_key() -> str:

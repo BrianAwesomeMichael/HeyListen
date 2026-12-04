@@ -55,6 +55,7 @@ class ReviewPanel(QWidget):
         self.engine = engine
         self.reviewed = False
         self.saved: Review | None = None     # the review as saved to history (None if informal / not run)
+        self.last: Review | None = None      # the latest review shown, saved or not
         self._done = _Done()
         self._done.done.connect(self.show_review)
 
@@ -88,6 +89,8 @@ class ReviewPanel(QWidget):
             row.addWidget(self.go)
             lay.addLayout(row)
             self.informal = QCheckBox("Informal meeting: show me, but don't count it toward my scores and goals")
+            self.informal.setToolTip("You can tick this before or after the review")
+            self.informal.toggled.connect(self._informal_toggled)
             lay.addWidget(self.informal)
 
         self.body = QTextBrowser()
@@ -121,7 +124,6 @@ class ReviewPanel(QWidget):
         if self.picker is not None:
             self.picker.setEnabled(False)
             self.go.setEnabled(False)
-            self.informal.setEnabled(False)
         self.status.setText("Claude is reading the whole meeting. This takes a minute or so…")
         self.score.setText("…")
         me = self.me()
@@ -152,13 +154,38 @@ class ReviewPanel(QWidget):
         self.score.setText(f"{r.score:g}/10" if r.score is not None else "—")
         self.headline.setText(r.headline or "")
         self.body.setMarkdown(review_markdown(r))
+        self.last = r
         if self.picker is not None:
-            informal = self.informal.isChecked()
-            self.saved = None if informal else r
-            self.status.setText("Not counted (informal meeting)." if informal else
-                                "Saved. Your next review will check whether you did the three things above."
-                                if r.text else "Saved (numbers only).")
+            self.saved = r if r in self.tray.history.reviews else None
+            if self.informal.isChecked() and self.saved is not None:
+                self._informal_toggled(True)     # ticked while Claude was still reading
+            else:
+                self._show_saved()
         if self.tray is not None and getattr(self.tray, "home", None) is not None:
+            self.tray.home.refresh()
+
+
+    def _show_saved(self) -> None:
+        r = self.last
+        if r is None:
+            return
+        self.status.setText("Not counted (informal meeting). Untick to count it." if self.saved is None else
+                            "Saved. Your next review will check whether you did the three things above."
+                            if r.text else "Saved (numbers only).")
+
+    def _informal_toggled(self, on: bool) -> None:
+        r = self.last
+        if r is None:
+            return                           # not reviewed yet: run() reads the box
+        hist = self.tray.history
+        if on and self.saved is not None:
+            hist.remove(self.saved)
+            self.saved = None
+        elif not on and self.saved is None and not r.error:
+            hist.add(r)
+            self.saved = r
+        self._show_saved()
+        if getattr(self.tray, "home", None) is not None:
             self.tray.home.refresh()
 
 

@@ -18,7 +18,7 @@ class FakeEmbedder:
         return v / np.linalg.norm(v)
 
 
-def clip(voice, seconds=2.0):
+def clip(voice, seconds=3.0):
     a = np.zeros(int(seconds * SR), np.float32)
     a[0] = "abc".index(voice)
     return a
@@ -100,3 +100,46 @@ def test_remember_off_saves_nothing(tmp_path):
     t.set_name(sid, "Jaymi")
     t.finish_session()
     assert not (tmp_path / "voices.json").exists()
+
+
+def test_short_line_goes_to_closest_voice_not_a_new_one(tmp_path):
+    """A 1.5 s line rarely matches cleanly; it used to start a new 'person' each time."""
+    t, _, _ = make(tmp_path)
+    a = t.identify(clip("a"), commit=True)
+    t.speakers[a].sum = t.speakers[a].sum + VOICES["b"] / np.linalg.norm(VOICES["b"]) * 0.6  # a blurry voice
+    sid = t.identify(clip("a", 1.5), commit=True)
+    assert sid == a
+    assert len(t.speakers) == 1
+
+
+def test_same_name_twice_merges_the_voices(tmp_path):
+    t, _, updates = make(tmp_path)
+    a = t.identify(clip("a"), commit=True)
+    b = t.identify(clip("b"), commit=True)
+    t.set_name(a, "Jordan Lee")
+    t.set_name(b, "Jordan Lee")
+    assert t.root(b) is t.root(a)
+    assert [u.display for u in updates if u.speaker_id == b][-1] == "Jordan Lee"
+
+
+def test_similar_voices_merge_once_settled(tmp_path):
+    t, _, _ = make(tmp_path, match_threshold=0.6)
+    a = t.identify(clip("a"), commit=True)
+    # A second session voice for the same person (made while the first was still settling).
+    from heylisten.core.speakers import SessionSpeaker
+    dup = SessionSpeaker(id=2, sum=t.embedder.embed(clip("a")) * 3, count=3, channel="")
+    t.speakers[2] = dup
+    t.speakers[a].count = 2
+    for _ in range(3):
+        t.identify(clip("a"), commit=True)
+    assert t.root(2).id == a or t.root(a).id == 2
+    assert len([s for s in t.speakers.values() if s.merged_into is None]) == 1
+
+
+def test_mic_and_call_voices_never_merge(tmp_path):
+    t, _, _ = make(tmp_path)
+    m = t.identify(clip("a"), commit=True, source="mic")
+    s = t.identify(clip("a"), commit=True, source="system")
+    t.set_name(m, "Brian")
+    t.set_name(s, "Brian")
+    assert m != s and t.speakers[s].merged_into is None

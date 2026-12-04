@@ -105,6 +105,23 @@ class UiConfig:
     width: int = 1180
     height: int = 640
     show_terms: bool = True
+    hide_setup: bool = False          # home window: the "Get set up" list was closed
+    sidebar: bool = True              # home window: the to-dos / how you're doing side panel is open
+
+
+@dataclass
+class TodosConfig:
+    default_days: int = 1             # a to-do with no deadline is due this many working days after the meeting
+    skip_weekends: bool = True
+
+
+@dataclass
+class ClickUpConfig:
+    enabled: bool = True
+    workspace_id: str = ""            # empty = your first workspace
+    space: str = "PROJECTS"           # where the jobs are: client folders holding one list per job ("ACM101 - ...")
+    sync_minutes: float = 60.0        # refresh the job list this often
+    add_my_todos: bool = True         # after a meeting, add your to-dos as tasks in the job's list
 
 
 @dataclass
@@ -156,6 +173,8 @@ class Config:
     suggestions: SuggestConfig = field(default_factory=SuggestConfig)
     coach: CoachConfig = field(default_factory=CoachConfig)
     ui: UiConfig = field(default_factory=UiConfig)
+    todos: TodosConfig = field(default_factory=TodosConfig)
+    clickup: ClickUpConfig = field(default_factory=ClickUpConfig)
     meeting_types: dict[str, list[str]] = field(default_factory=dict)   # empty = built-in (Discovery, Kickoff, ...)
 
     @property

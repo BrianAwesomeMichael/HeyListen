@@ -100,6 +100,22 @@ QMenu::item {{ padding: 6px 16px; border-radius: 4px; }}
 QMenu::item:selected {{ background: {PILL}; }}
 QToolTip {{ background: {SURFACE}; color: {TEXT}; border: 1px solid {BUTTON_BORDER}; padding: 4px 6px; }}
 QScrollArea {{ border: 0; }}
+QDateEdit {{ background: {SURFACE}; border: 1px solid {BUTTON_BORDER}; border-radius: 6px; padding: 2px 6px; color: {TEXT}; min-height: 24px; }}
+QCalendarWidget QWidget {{ background: {SURFACE}; color: {TEXT}; }}
+#TaskRow {{ background: transparent; border-radius: 8px; }}
+#TaskRow:hover {{ background: {PILL}; }}
+#TaskRow QLabel, #TaskRow QCheckBox {{ background: transparent; }}
+#Overdue {{ color: {ERROR}; font-size: 12px; font-weight: 600; background: transparent; }}
+#DueSoon {{ color: {TERM}; font-size: 12px; font-weight: 600; background: transparent; }}
+#DueLater {{ color: {TEXT_MUTED}; font-size: 12px; background: transparent; }}
+#GroupLabel {{ font-size: 12px; font-weight: 600; color: {ACCENT_TEXT}; background: transparent; padding-top: 8px; }}
+#SmallButton {{ min-height: 26px; padding: 0 10px; font-size: 12px; }}
+#NoteItem {{ text-align: left; border: 0; border-radius: 8px; padding: 6px 10px; min-height: 44px; color: {TEXT_BODY}; background: transparent; }}
+#NoteItem:hover {{ background: {PILL}; }}
+#NoteItem:checked {{ background: {ACCENT_BG}; color: {TEXT}; }}
+#Sidebar {{ background: transparent; }}
+#Card QTabWidget::pane {{ background: transparent; }}
+#Card QScrollArea, #Card QWidget#qt_scrollarea_viewport {{ background: transparent; }}
 QScrollBar:vertical {{ background: transparent; width: 8px; }}
 QScrollBar::handle:vertical {{ background: {BUTTON_BORDER}; border-radius: 4px; min-height: 24px; }}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0; }}
