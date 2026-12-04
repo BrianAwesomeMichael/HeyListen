@@ -34,7 +34,7 @@ def due_color(due: str, today: date) -> str:
     if not due:
         return theme.TEXT_MUTED
     n = (date.fromisoformat(due) - today).days
-    return theme.ERROR if n < 0 else theme.TERM if n < 3 else theme.TEXT_MUTED
+    return theme.ERROR if n < 0 else theme.TERM if n < 3 else theme.TEXT
 
 
 class _Done(QObject):

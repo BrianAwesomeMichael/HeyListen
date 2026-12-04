@@ -103,8 +103,8 @@ class TaskRow(QWidget):
         today = date.today()
         group = due_group(t.due, today)
         due = QPushButton(due_text(t.due, today) + (" ★" if t.due_said else ""),
-                          objectName={"Overdue": "Overdue", "Today": "DueSoon",
-                                      "Tomorrow": "DueSoon"}.get(group, "DueLater"))
+                          objectName="Overdue" if group == "Overdue" else
+                          "DueSoon" if t.due and (date.fromisoformat(t.due) - today).days < 3 else "DueLater")
         due.setStyleSheet("border:0; min-height:24px; padding:0 6px;")
         due.setToolTip("Deadline said in the meeting" if t.due_said else "Click to change the due date")
         due.setCursor(Qt.PointingHandCursor)

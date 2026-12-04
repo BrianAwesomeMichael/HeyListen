@@ -108,7 +108,7 @@ QCalendarWidget QWidget {{ background: {SURFACE}; color: {TEXT}; }}
 #TaskRow QLabel, #TaskRow QCheckBox {{ background: transparent; }}
 #Overdue {{ color: {ERROR}; font-size: 12px; font-weight: 600; background: transparent; }}
 #DueSoon {{ color: {TERM}; font-size: 12px; font-weight: 600; background: transparent; }}
-#DueLater {{ color: {TEXT_MUTED}; font-size: 12px; background: transparent; }}
+#DueLater {{ color: {TEXT}; font-size: 12px; background: transparent; }}
 #GroupLabel {{ font-size: 12px; font-weight: 600; color: {ACCENT_TEXT}; background: transparent; padding-top: 8px; }}
 #SmallButton {{ min-height: 26px; padding: 0 10px; font-size: 12px; }}
 #NoteItem {{ text-align: left; border: 0; border-radius: 8px; padding: 6px 10px; min-height: 44px; color: {TEXT_BODY}; background: transparent; }}
