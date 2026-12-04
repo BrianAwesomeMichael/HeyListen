@@ -531,6 +531,9 @@ class HomeWindow(QWidget):
         self.activateWindow()
 
     def closeEvent(self, e):
+        if getattr(self.tray, "quitting", False):
+            e.accept()
+            return
         e.ignore()
         self.hide()   # keep running in the tray
         self.tray.hidden_home()

@@ -139,6 +139,7 @@ class TrayApp(QObject):
         self.notes_window = None
         self._syncing = False
         self._told_archived: set[str] = set()
+        self.quitting = False
         self.runner = WhisperRunner(config.stt)       # loaded on first use, then reused
         self.engine: Engine | None = None
         self.last_engine: Engine | None = None        # the meeting that just ended, for "Rate my last meeting"
@@ -623,10 +624,11 @@ class TrayApp(QObject):
             self.home.refresh()   # e.g. signed in to Claude, then cancelled the rest
 
     def quit(self) -> None:
+        self.quitting = True          # the home window hides on close; when quitting it really closes
         if self.window is not None:
             self.window.close()
         self.tray.hide()
-        self.app.quit()
+        self.app.exit(0)              # Qt 6's quit() asks windows first, and the home window says no
 
 
 def _exists(w: QWidget) -> bool:

@@ -63,7 +63,7 @@ class CaptionRow(QWidget):
         lay.setSpacing(12)
         self.speaker = QPushButton()
         self.speaker.setFixedWidth(SPEAKER_COL)
-        self.speaker.clicked.connect(lambda: self.speaker_id is not None and window.ask_name(self.speaker_id))
+        self.speaker.clicked.connect(lambda: self.speaker_id is not None and window.speaker_menu(self))
         self.text = QLabel()
         self.text.setWordWrap(True)
         self.text.setTextFormat(Qt.RichText)
@@ -165,15 +165,16 @@ class TermCard(QFrame):
         self.source = label("", "TermSource")
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
-        self.known_btn = QPushButton("☐  I know this", objectName="TermKnown")
-        self.known_btn.setToolTip("Stop showing this term (you can show it again below)")
-        self.known_btn.clicked.connect(lambda: window.engine.set_term_known(self.key, True))
+        self.liked = term.liked
+        self.like_btn = QPushButton("👍  Helpful", objectName="TermKnown")
+        self.like_btn.setToolTip("Helpful: keep showing it, and flag more words like it")
+        self.like_btn.clicked.connect(lambda: window.engine.like_term(self.key, not self.liked))
         self.retry_btn = QPushButton("Look up again", objectName="LinkButton")
         self.retry_btn.clicked.connect(lambda: window.engine.look_up(self.title.text()))
-        self.wrong_btn = QPushButton("Wrong? ▾", objectName="LinkButton")
-        self.wrong_btn.setToolTip("Not what it means here? Get the next meaning, or type the right one")
+        self.wrong_btn = QPushButton("More ▾", objectName="LinkButton")
+        self.wrong_btn.setToolTip("I know this · wrong meaning · hide it")
         self.wrong_btn.clicked.connect(self._wrong_menu)
-        row.addWidget(self.known_btn)
+        row.addWidget(self.like_btn)
         row.addStretch()
         row.addWidget(self.retry_btn)
         row.addWidget(self.wrong_btn)
@@ -181,7 +182,7 @@ class TermCard(QFrame):
         top.setContentsMargins(0, 0, 0, 0)
         top.addWidget(self.title, 1)
         close = QPushButton("✕", objectName="IconButton")
-        close.setToolTip("Hide for today (it comes back tomorrow). More options under Wrong?")
+        close.setToolTip("Hide for today (it comes back tomorrow). More options under More ▾")
         close.clicked.connect(lambda: window.engine.hide_term(self.key, 1))
         top.addWidget(close, 0, Qt.AlignTop)
         lay.addLayout(top)
@@ -194,6 +195,9 @@ class TermCard(QFrame):
     def _wrong_menu(self) -> None:
         w, key = self.window_, self.key
         menu = QMenu(self)
+        menu.addAction("✓  I know this: stop showing it", lambda: w.engine.set_term_known(key, True))
+        menu.addSeparator()
+        menu.addSection("Wrong meaning?")
         nxt = menu.addAction("Next meaning", lambda: w.engine.wrong_term(key))
         nxt.setEnabled(self.can_retry)
         if not self.can_retry:
@@ -211,12 +215,15 @@ class TermCard(QFrame):
         elif t.status == "looking":
             self.definition.setText("Looking up…")
         else:
-            self.definition.setText("No meaning found. Use Wrong? ▸ I'll type the right meaning, or ✕ to hide it.")
+            self.definition.setText("No meaning found. Use More ▸ I'll type the right meaning, or ✕ to hide it.")
         src = SOURCE_NAMES.get(t.source, t.source)
         self.source.setText(f"From {src}" if src else "")
         self.source.setVisible(bool(src))
         self.can_retry = t.can_retry
         self.retry_btn.setVisible(t.status == "missing" and not t.can_retry)
+        self.liked = t.liked
+        self.like_btn.setText("👍  Helpful ✓" if t.liked else "👍  Helpful")
+        self.like_btn.setStyleSheet(f"color:{theme.ACCENT_TEXT};" if t.liked else "")
 
     def flash(self) -> None:
         self.setStyleSheet(f"#TermCard{{border:1px solid {theme.TERM};}}")
@@ -258,6 +265,9 @@ class SuggestionCard(QFrame):
         close = QPushButton("✕", objectName="IconButton", toolTip="Dismiss")
         close.clicked.connect(self.hide)
         top.addWidget(close)
+        self.ask = label("", "AskText", wrap=True)          # what they're asking you, in a few words
+        self.ask.setTextFormat(Qt.RichText)
+        self.ask.hide()
         self.text = label("", "SuggestText", wrap=True)
         self.text.setTextInteractionFlags(Qt.TextSelectableByMouse)
         buttons = QHBoxLayout()
@@ -271,6 +281,7 @@ class SuggestionCard(QFrame):
             buttons.addWidget(b)
         buttons.addStretch()
         lay.addLayout(top)
+        lay.addWidget(self.ask)
         lay.addWidget(self.text)
         lay.addLayout(buttons)
         self.hide()
@@ -284,8 +295,21 @@ class SuggestionCard(QFrame):
         self.reason.setText(s.reason)
         ready = s.status == "ready"
         for b in (self.copy_btn, self.shorter_btn, self.question_btn):
-            b.setVisible(ready or s.status == "thinking")
+            b.setVisible(ready or s.status in ("thinking", "listening"))
             b.setEnabled(ready)
+        if s.status == "listening":
+            # Heard your name: show it now, while they're still talking.
+            self.ask.setText(f"🔔 <b>{html.escape(s.reason)}</b>")
+            self.ask.show()
+            self.text.setText(f"“…{html.escape(s.heard)}”")
+            self.text.setStyleSheet(f"color:{theme.TEXT_MUTED};")
+            self.show()
+            return
+        if ready and s.ask:
+            self.ask.setText(f"<b>Asked:</b> {html.escape(s.ask)}")
+            self.ask.show()
+        elif s.status != "thinking":
+            self.ask.hide()
         if s.status == "thinking":
             self.text.setText("Thinking…")
             self.text.setStyleSheet(f"color:{theme.TEXT_MUTED};")
@@ -783,6 +807,32 @@ class MainWindow(QWidget):
         named = sum(1 for s in self.speakers.values() if s.status == "named")
         total = len(self.speakers)
         self.speakers_pill.setText(f"Speakers: {named} named" + (f" of {total}" if total > named else ""))
+
+    def speaker_menu(self, row) -> None:
+        """Name the whole voice, or say just this line is someone else (voices on a call sound alike)."""
+        info = self.speakers.get(row.speaker_id)
+        who = info.display if info else f"Speaker {row.speaker_id}"
+        if not row.caption.final:
+            self.ask_name(row.speaker_id)
+            return
+        menu = QMenu(self)
+        menu.addAction(f"Name this voice ({who}, all its lines)…", lambda: self.ask_name(row.speaker_id))
+        menu.addAction("This line is someone else…", lambda: self.ask_line(row))
+        menu.exec(row.speaker.mapToGlobal(row.speaker.rect().bottomLeft()))
+
+    def ask_line(self, row) -> None:
+        names = self.engine.known_names()
+        dlg = QInputDialog(self)
+        dlg.setWindowTitle("Who said this?")
+        dlg.setLabelText(f"“{row.caption.text[:90]}”\n\nWho said this line? Lines that sound like it move too, "
+                         "and HeyListen learns this voice.")
+        dlg.setComboBoxItems(names or [""])
+        dlg.setComboBoxEditable(True)
+        dlg.setTextValue("")
+        dlg.setWindowFlag(Qt.WindowStaysOnTopHint, True)
+        if dlg.exec() and dlg.textValue().strip():
+            n = self.engine.split_line(row.caption.id, dlg.textValue().strip())
+            self.subtitle.setText(f"Moved {n} line{'s' if n != 1 else ''} to {dlg.textValue().strip()}")
 
     def ask_name(self, speaker_id: int) -> None:
         info = self.speakers.get(speaker_id)

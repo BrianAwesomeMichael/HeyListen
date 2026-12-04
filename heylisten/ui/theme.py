@@ -61,6 +61,7 @@ QPushButton:checked {{ background: {ACCENT_BG}; border-color: {ACCENT}; color: {
 #SuggestCard QLabel {{ background: transparent; }}
 #SuggestLabel {{ font-size: 11px; font-weight: 600; letter-spacing: 1px; color: {ACCENT_TEXT}; }}
 #SuggestText {{ font-size: 15px; color: {TEXT}; }}
+#AskText {{ font-size: 14px; color: {ACCENT_TEXT}; background: transparent; }}
 #PrimaryButton {{ background: {ACCENT}; color: {ON_ACCENT}; border: 0; font-weight: 600; }}
 #PrimaryButton:hover {{ background: {ACCENT_TEXT}; }}
 #EndButton {{ background: #5A2A2A; color: #FFD9D4; border: 1px solid #7A3A36; font-weight: 600; }}

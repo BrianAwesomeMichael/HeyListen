@@ -85,6 +85,10 @@ class Engine:
         self.suggester.meeting = meeting
         from .feedback import SuggestionFeedback
         self.suggester.feedback = SuggestionFeedback(config.data_path / "suggestion_feedback.json")
+        if config.suggestions.local_model:
+            from .local_llm import LocalJudge
+            self.suggester.local = LocalJudge(config.suggestions.local_model, config.suggestions.local_url,
+                                              config.suggestions.my_name)
         self.client = meeting.client if meeting else "Unsorted"
         title = notes_title or (meeting.title if meeting else "")
         self.kind = (meeting.kind if meeting and meeting.kind else
@@ -115,14 +119,17 @@ class Engine:
         self.started_at: datetime | None = None
         # Every finished line, for the end-of-meeting review: id -> (start_s, end_s, speaker_id, source, text)
         self.transcript: dict[int, tuple[float, float, int | None, str, str]] = {}
+        self._captions: dict[int, Caption] = {}   # finished lines, to relabel one later
         self.subscribe(self._record)
 
     def _record(self, ev: Event) -> None:
         if isinstance(ev, Caption) and ev.final:
             if ev.text:
                 self.transcript[ev.id] = (ev.start_s, ev.end_s, ev.speaker_id, ev.source, ev.text)
+                self._captions[ev.id] = ev
             else:
                 self.transcript.pop(ev.id, None)   # retracted echo or noise
+                self._captions.pop(ev.id, None)
 
     # ---- end-of-meeting review ---------------------------------------------------------
     def voices(self) -> list[tuple[str, float, float]]:
@@ -214,6 +221,17 @@ class Engine:
         if self.speakers is not None:
             self.speakers.set_name(speaker_id, name, "named", "you")
 
+    def split_line(self, caption_id: int, name: str) -> int:
+        """"This line is someone else": move it (and lines that sound like it) to that person."""
+        if self.speakers is None:
+            return 0
+        moved = self.speakers.split_line(caption_id, name)
+        for lid, sid in moved:
+            cap = self._captions.get(lid)
+            if cap is not None:
+                self._publish(dataclasses.replace(cap, speaker_id=sid))
+        return len(moved)
+
     def resolve(self, heard: str) -> str:
         """A heard first name -> the full name of a matching attendee or known person."""
         return resolve_name(heard, self.meeting.attendees if self.meeting else [], self.people)
@@ -271,6 +289,10 @@ class Engine:
     def hide_term(self, key: str, days: int = 1) -> None:
         if self.terms is not None:
             self.terms.hide(key, days)
+
+    def like_term(self, key: str, on: bool = True) -> None:
+        if self.terms is not None:
+            self.terms.like(key, on)
 
     def ignore_term(self, key: str) -> None:
         if self.terms is not None:
@@ -369,6 +391,12 @@ class Engine:
                 except Exception:
                     log.exception("Speaker peek failed")
             self._publish(event)
+            if event.text and (event.source == "system" or not self.mic_is_me()):
+                try:   # your name heard while they're still talking: pop up now, not after they finish
+                    self.suggester.on_partial(event.id, self.speaker_display(event.speaker_id, event.source),
+                                              event.text, self.is_me(event.speaker_id, event.source))
+                except Exception:
+                    log.exception("Early suggestion failed")
             return
 
         with self._final_lock:   # finals from mic and system are processed one at a time
@@ -386,7 +414,7 @@ class Engine:
                 event = dataclasses.replace(event, speaker_id=self.speakers.me_speaker(self.my_display()))
             elif event.text and self.speakers is not None and audio is not None:
                 try:
-                    sid = self.speakers.identify(audio, commit=True, source=event.source)
+                    sid = self.speakers.identify(audio, commit=True, source=event.source, line_id=event.id)
                     event = dataclasses.replace(event, speaker_id=sid)
                 except Exception:
                     log.exception("Speaker identification failed")
@@ -410,7 +438,7 @@ class Engine:
             self._publish(event)
             if event.text:
                 who = self.speaker_display(event.speaker_id, event.source)
-                self.suggester.on_final(who, event.text, self.is_me(event.speaker_id, event.source))
+                self.suggester.on_final(who, event.text, self.is_me(event.speaker_id, event.source), event.id)
 
     # ---- lifecycle -------------------------------------------------------------------
     def start(self) -> None:

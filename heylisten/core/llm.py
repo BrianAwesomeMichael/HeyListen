@@ -58,7 +58,7 @@ class Claude:
             return self._client
 
     def complete(self, system: str, user: str, max_tokens: int = 2000, effort: str | None = None,
-                 timeout: float | None = None) -> str:
+                 timeout: float | None = None, model: str | None = None) -> str:
         ok, why = self.available()
         if not ok:
             raise ClaudeError(why)
@@ -67,22 +67,27 @@ class Claude:
         client = self._get()
         if timeout:
             client = client.with_options(timeout=timeout)
+        model = model or self.cfg.model
+        extra = {}
+        if "haiku" not in model:
+            # If a safety classifier declines, retry on a fallback model in the same call (not offered on Haiku).
+            extra = {"betas": ["server-side-fallback-2026-07-01"], "fallbacks": "default"}
         try:
             response = client.beta.messages.create(
-                model=self.cfg.model,
-                max_tokens=max_tokens,   # includes thinking, which Opus 5.5 always does a little of
+                model=model,
+                max_tokens=max_tokens,   # includes thinking, which these models always do a little of
                 system=system,
                 messages=[{"role": "user", "content": user}],
                 output_config={"effort": effort or self.cfg.effort},
-                # If a safety classifier declines, retry on a fallback model in the same call.
-                betas=["server-side-fallback-2026-07-01"],
-                fallbacks="default",
+                **extra,
             )
         except anthropic.AuthenticationError as exc:
             self._failed = "Claude didn't accept your sign-in. Sign in again in Settings."
             raise ClaudeError(self._failed) from exc
         except anthropic.PermissionDeniedError as exc:
             raise ClaudeError("This Claude account cannot use that model") from exc
+        except anthropic.NotFoundError as exc:
+            raise ClaudeError(f"Model {model} isn't available to this account") from exc
         except anthropic.RateLimitError as exc:
             raise ClaudeError("Claude is busy (rate limited); try again in a moment") from exc
         except anthropic.APIStatusError as exc:

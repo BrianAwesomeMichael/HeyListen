@@ -59,7 +59,7 @@ class FakeClaude:
     def available(self):
         return True, "fake"
 
-    def complete(self, system, user, max_tokens=0):
+    def complete(self, system, user, max_tokens=0, **kw):
         self.prompts.append(user)
         return "Sure, Person A, let's repeat it."
 

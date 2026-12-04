@@ -81,6 +81,7 @@ class CloudConfig:
     enabled: bool = True             # master switch for anything that leaves this PC
     model: str = "claude-opus-5-5"
     effort: str = "low"              # low keeps suggestions fast
+    fast_model: str = "claude-haiku-5-5"   # "what they asked" + reply when you're asked something (fastest)
     api_key: str = ""                # optional; put it in config.local.toml only (Settings does this)
 
 
@@ -99,6 +100,9 @@ class SuggestConfig:
     auto: str = "addressed"          # addressed | any_question | off
     context_s: float = 60.0
     min_gap_s: float = 20.0          # at most one automatic suggestion per this many seconds
+    early: bool = True               # pop up as soon as your name is heard, before they finish talking
+    local_model: str = ""            # optional Ollama model (e.g. "qwen2.5:3b") to decide unclear questions locally
+    local_url: str = "http://localhost:11434"
 
 
 @dataclass

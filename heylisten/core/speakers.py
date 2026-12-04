@@ -95,6 +95,16 @@ class VoiceBook:
         del embs[:-MAX_SAVED_PER_PERSON]
         self.save()
 
+    def pop_last(self, name: str, n: int) -> None:
+        """Take back the last n voiceprints saved for name (they were someone else)."""
+        embs = self.people.get(name)
+        if not embs or n <= 0:
+            return
+        del embs[-n:]
+        if not embs:
+            del self.people[name]
+        self.save()
+
     def rename(self, old: str, new: str) -> None:
         """Fix a name's spelling ("Jamie" -> "Jaymi"), keeping its voiceprints."""
         if old in self.people and old != new:
@@ -123,6 +133,8 @@ class SessionSpeaker:
     voice_checks: int = 0
     channel: str = ""         # audio source this voice was heard on: mic | system
     merged_into: int | None = None   # turned out to be the same person as this speaker
+    saved_as: str = ""               # name its voiceprints were saved under this meeting
+    saved_n: int = 0                 # how many
 
     @property
     def centroid(self) -> np.ndarray:
@@ -136,6 +148,14 @@ class SessionSpeaker:
         return SpeakerUpdate(self.id, self.label, self.name, self.status, self.source)
 
 
+def same_person(a: str, b: str) -> bool:
+    """A spelling fix (Jamie -> Jaymi, Jon -> John Smith) rather than a different person."""
+    import difflib
+
+    fa, fb = a.split()[0].lower(), b.split()[0].lower()
+    return fa == fb or difflib.SequenceMatcher(None, fa, fb).ratio() >= 0.6
+
+
 class SpeakerTracker:
     def __init__(self, cfg: SpeakersConfig, embedder: Embedder, voicebook: VoiceBook,
                  publish: Callable[[SpeakerUpdate], None]):
@@ -146,6 +166,7 @@ class SpeakerTracker:
         self.speakers: dict[int, SessionSpeaker] = {}
         self._lock = threading.RLock()
         self.resolve: Callable[[str], str] = lambda name: name   # engine: heard/saved name -> attendee full name
+        self.lines: dict[int, tuple[np.ndarray, str, int]] = {}   # caption id -> (voiceprint, channel, speaker)
 
     # ---- identification ---------------------------------------------------
     def threshold(self, source: str) -> float:
@@ -190,7 +211,11 @@ class SpeakerTracker:
                 if sp.source != "mic-you" and sp.merged_into is None
                 and not (source and sp.channel and sp.channel != source)]
 
-    def identify(self, audio: np.ndarray, commit: bool, source: str = "") -> int | None:
+    def identify(self, audio: np.ndarray, commit: bool, source: str = "", line_id: int | None = None) -> int | None:
+        sid = self._identify(audio, commit, source, line_id)
+        return sid
+
+    def _identify(self, audio: np.ndarray, commit: bool, source: str, line_id: int | None) -> int | None:
         """Speaker id for this audio. commit=True (finished lines) may create a
         new speaker and teaches the session voice; partial lines only peek.
 
@@ -202,6 +227,14 @@ class SpeakerTracker:
         emb = self.embedder.embed(audio if commit else audio[-4 * SR:])
         need = self.threshold(source)
         secs = len(audio) / SR
+        with self._lock:
+            sid = self._match(emb, commit, source, secs, need, len(audio))
+            if commit and line_id is not None and sid is not None:
+                self.lines[line_id] = (emb, source, sid)     # so a line can be moved to someone else later
+            return sid
+
+    def _match(self, emb, commit: bool, source: str, secs: float, need: float, n_samples: int) -> int | None:
+        audio_len = n_samples
         with self._lock:
             best, best_sim = None, -1.0
             for sp in self._candidates(source):
@@ -230,7 +263,7 @@ class SpeakerTracker:
                                       and best_sim < need - NEW_VOICE_MARGIN)
             if best is not None and not new_ok and best_sim >= need - LOOSE_MATCH:
                 return best.id          # short or borderline: probably the closest voice; don't learn from it
-            if not commit or not new_ok or secs < self.cfg.min_new_speaker_s:
+            if not commit or not new_ok or audio_len < self.cfg.min_new_speaker_s * SR:
                 return None
             sp = SessionSpeaker(id=len(self.speakers) + 1, sum=emb.copy(), channel=source)
             self.speakers[sp.id] = sp
@@ -278,7 +311,9 @@ class SpeakerTracker:
         name, sim = self.voicebook.match(sp.centroid)
         taken = next((o for o in self.speakers.values() if o.name == name and o.status == "named"
                       and o.merged_into is None and o is not sp), None)
-        if name and sim >= max(self.cfg.known_threshold, self.threshold(sp.channel)):
+        # Call audio makes voices sound alike: a saved voice needs a clearer match there.
+        need = max(self.cfg.known_threshold, self.threshold(sp.channel)) + (0.1 if sp.channel == "system" else 0)
+        if name and sim >= need:
             if taken is not None and taken.channel == sp.channel and taken.source != "mic-you":
                 self.merge(sp.id, taken.id, f"both sound like saved voice {name}")
                 return True
@@ -307,10 +342,15 @@ class SpeakerTracker:
             if sp is None:
                 return
             name = (name or "").strip() or None
-            if source == "you" and sp.status == "named" and sp.name and name and self.cfg.remember_voices \
-                    and sp.source != "mic-you":
-                # The user corrected a confirmed name: it is a spelling fix, not a new person.
-                self.voicebook.rename(sp.name, name)
+            if source == "you" and sp.status == "named" and sp.name and name and name != sp.name \
+                    and self.cfg.remember_voices and sp.source != "mic-you":
+                if same_person(sp.name, name):
+                    self.voicebook.rename(sp.name, name)      # a spelling fix: Jamie -> Jaymi
+                    sp.saved_as = name if sp.saved_as == sp.name else sp.saved_as
+                elif sp.saved_as == sp.name and sp.saved_n:
+                    # A different person: only take back what this meeting saved under the wrong name.
+                    self.voicebook.pop_last(sp.name, sp.saved_n)
+                    sp.saved_as, sp.saved_n = "", 0
             if sp.source == "mic-you":     # your own mic: just a label, no voiceprint to save
                 sp.name = name or "Me"
                 self.publish(sp.update_event())
@@ -330,8 +370,62 @@ class SpeakerTracker:
             sp.status = status if name else "unknown"
             sp.source = source if name else ""
             if name and status == "named" and self.cfg.remember_voices:
-                self.voicebook.add(name, sp.centroid)
+                self._save_voice(sp, name)
             self._announce(sp)
+
+    def _save_voice(self, sp: SessionSpeaker, name: str) -> None:
+        self.voicebook.add(name, sp.centroid)
+        if sp.saved_as == name:
+            sp.saved_n += 1
+        else:
+            sp.saved_as, sp.saved_n = name, 1
+
+    # ---- "this line is someone else" ----------------------------------------------------------
+    def split_line(self, line_id: int, name: str) -> list[tuple[int, int]]:
+        """You said one line is someone else (Nolan, not Mike). That line starts (or joins) Nolan's
+        voice, and the other lines of the old voice are sorted between the two by which they sound
+        closer to. Returns (line id, new speaker id) for every line that moved."""
+        name = (name or "").strip()
+        with self._lock:
+            rec = self.lines.get(line_id)
+            if rec is None or not name:
+                return []
+            emb, ch, sid = rec
+            old = self.root(sid)
+            if old is None:
+                return []
+            if old.name == name and old.status == "named":
+                return []
+            target = next((o for o in self._candidates(ch) if o.name == name and o.status == "named"), None)
+            if target is None:
+                target = SessionSpeaker(id=len(self.speakers) + 1, sum=emb.copy(), channel=ch, name=name,
+                                        status="named", source="you")
+                self.speakers[target.id] = target
+            members = [lid for lid, (_, c, s) in self.lines.items() if c == ch and self.root(s) is old]
+            others = [lid for lid in members if lid != line_id]
+            t_seed = [line_id] + [lid for lid, (_, c, s) in self.lines.items() if self.root(s) is target]
+            to_t = set(t_seed)
+            for _ in range(3):      # two-means, seeded with the line you picked
+                ct = _unit(sum(self.lines[l][0] for l in to_t))
+                keep = [l for l in others if l not in to_t] or [line_id]
+                co = _unit(sum(self.lines[l][0] for l in keep)) if keep != [line_id] else old.centroid
+                to_t = set(t_seed) | {l for l in others if float(self.lines[l][0] @ ct) > float(self.lines[l][0] @ co) + 0.02}
+            moved = []
+            for lid in to_t:
+                e, c, s = self.lines[lid]
+                if self.root(s) is not target:
+                    self.lines[lid] = (e, c, target.id)
+                    moved.append((lid, target.id))
+            rest = [self.lines[l][0] for l in members if l not in to_t]
+            if rest:
+                old.sum, old.count = np.sum(rest, axis=0), min(len(rest), MAX_CENTROID_COUNT)
+            tm = [self.lines[l][0] for l in to_t]
+            target.sum, target.count = np.sum(tm, axis=0), min(len(tm), MAX_CENTROID_COUNT)
+            log.info("Line %s is %s: moved %d of %d lines from %s", line_id, name, len(moved), len(members), old.label)
+            if self.cfg.remember_voices:
+                self._save_voice(target, name)
+            self._announce(target)
+            return moved
 
     def apply_guess(self, sid: int, name: str, confirmed: bool) -> None:
         with self._lock:
@@ -362,4 +456,4 @@ class SpeakerTracker:
             for sp in self.speakers.values():
                 if sp.status == "named" and sp.name and sp.count >= 3 and sp.merged_into is None \
                         and sp.source != "mic-you":
-                    self.voicebook.add(sp.name, sp.centroid)
+                    self._save_voice(sp, sp.name)

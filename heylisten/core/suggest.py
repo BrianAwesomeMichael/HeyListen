@@ -29,11 +29,47 @@ SYSTEM = (
     "[NAME], [DATE], [ID] mark removed details. The transcript is machine speech recognition and may have errors. "
     "You may also get the meeting's agenda and passages from Me's own reference documents; use them to keep "
     "the reply on topic and accurate. "
-    "Write exactly what Me could say next: one or two short, natural spoken sentences in plain language. "
+    "Answer in exactly two lines:\n"
+    "ASK: what the others want from Me right now, in at most 12 words (or 'Nothing asked' if nobody asked Me "
+    "anything)\n"
+    "SAY: exactly what Me could say next: one or two short, natural spoken sentences in plain language.\n"
     "No preamble, no quotes, no options. Do not invent facts, numbers, results or patient details that are not "
     "in the transcript. If a good answer needs information Me may not have, give a brief honest reply or a "
     "clarifying question instead."
 )
+
+REQUEST = re.compile(
+    r"^\s*(can|could|would|will|do|did|are|were|have|has|is|should|what|when|where|why|how|which|who)\b.*\byou(r)?\b"
+    r"|\b(can|could|would|will) you\b|\bdo you (think|know|have|want)\b|\bwhat do you\b|\byour (thoughts|take)\b"
+    r"|\b(thoughts|any update|status)\?\s*$", re.I)
+
+
+def split_reply(text: str) -> tuple[str, str]:
+    """'ASK: ...\nSAY: ...' -> (ask, reply). Older-style answers are all reply."""
+    ask = re.search(r"(?im)^\s*ASK:\s*(.+)$", text)
+    say = re.search(r"(?ims)^\s*SAY:\s*(.+)", text)
+    if not say:
+        return (ask.group(1).strip() if ask else ""), re.sub(r"(?im)^\s*ASK:.*$", "", text).strip()
+    a = ask.group(1).strip() if ask else ""
+    if a.lower().rstrip(".") in ("nothing asked", "nothing", "none"):
+        a = ""
+    return a, say.group(1).strip()
+
+
+def says_name(text: str, my_name: str) -> bool:
+    """Your first name in the words (also as Whisper often mishears it: Brian -> Bryan)."""
+    if not my_name or not text:
+        return False
+    first = my_name.split()[0]
+    if re.search(rf"\b{re.escape(first)}\b", text, re.I):
+        return True
+    from .cleanup import fix_name_spelling
+    return bool(re.search(rf"\b{re.escape(first)}\b", fix_name_spelling(text, [first]), re.I))
+
+
+def is_request(text: str) -> bool:
+    t = text.strip()
+    return t.endswith("?") or bool(REQUEST.search(t))
 
 MODES = {
     "reply": "Draft what Me could say next.",
@@ -50,17 +86,24 @@ class Line:
     is_me: bool
 
 
-def is_question_for_me(text: str, is_me: bool, my_name: str, mode: str) -> bool:
-    """Should an automatic suggestion run for this line?"""
-    if is_me or mode == "off" or not text.rstrip().endswith("?"):
+def is_question_for_me(text: str, is_me: bool, my_name: str, mode: str, i_just_spoke: bool = False) -> bool:
+    """Should an automatic suggestion run for this line?
+
+    Yes when it asks you by name ("Brian, can you check the renders" - no question mark needed),
+    or when it asks "you" something right after you were talking (people often don't say your name)."""
+    if is_me or mode == "off" or not text.strip():
         return False
+    asks = is_request(text)
     if mode == "any_question":
-        return True
-    if not my_name:
-        return False
-    first = my_name.split()[0].lower()
-    addressed = find_address(text)
-    return bool(re.search(rf"\b{re.escape(first)}\b", text, re.I)) or bool(addressed and addressed.lower().startswith(first))
+        return asks
+    if my_name:
+        first = my_name.split()[0].lower()
+        addressed = find_address(text)
+        if addressed and addressed.lower().startswith(first):
+            return True
+        if says_name(text, my_name) and asks:
+            return True
+    return asks and i_just_spoke and bool(re.search(r"\byou(r)?\b", text, re.I))
 
 
 class Suggester:
@@ -79,6 +122,8 @@ class Suggester:
         self.history: list[dict] = []       # suggestions given this meeting, for feedback afterwards
         self.feedback = None                # SuggestionFeedback: your past ratings, used to do better
         self._ids = itertools.count(1)
+        self._early: dict[int, int] = {}    # caption id -> suggestion id already popped up for it
+        self.local = None                   # optional local model: unclear lines -> is it for Me?
         self._last_auto = 0.0
         self._last_text = ""
         self._lock = threading.Lock()
@@ -88,15 +133,47 @@ class Suggester:
         with self._lock:
             self.lines.append(Line(time.monotonic(), "Me" if is_me else speaker, text, is_me))
 
-    def on_final(self, speaker: str, text: str, is_me: bool) -> None:
+    def i_just_spoke(self, within_s: float = 30.0) -> bool:
+        now = time.monotonic()
+        with self._lock:
+            return any(l.is_me and now - l.at <= within_s for l in list(self.lines)[-8:])
+
+    def on_partial(self, caption_id: int, speaker: str, text: str, is_me: bool) -> None:
+        """While someone is still talking: your name -> pop up straight away ("Nolan is asking you...")."""
+        if (not self.cfg.enabled or not self.cfg.early or is_me or self.cfg.auto == "off"
+                or caption_id in self._early or self._busy):
+            return
+        if not says_name(text, self.cfg.my_name):
+            return
+        if time.monotonic() - self._last_auto < self.cfg.min_gap_s:
+            return
+        self._last_auto = time.monotonic()
+        sid = next(self._ids)
+        self._early[caption_id] = sid
+        who = speaker if speaker and not speaker.startswith(("Speaker ", "Meeting", "Room")) else "Someone"
+        self.publish(Suggestion(sid, "listening", reason=f"{who} said your name", heard=text[-160:]))
+
+    def on_final(self, speaker: str, text: str, is_me: bool, caption_id: int | None = None) -> None:
         self.add_line(speaker, text, is_me)
         if not self.cfg.enabled:
             return
-        if is_question_for_me(text, is_me, self.cfg.my_name, self.cfg.auto):
+        early = self._early.pop(caption_id, None) if caption_id is not None else None
+        if early is not None:
+            if is_question_for_me(text, is_me, self.cfg.my_name, self.cfg.auto, self.i_just_spoke()) \
+                    or says_name(text, self.cfg.my_name):
+                self.request("reply", "You were asked", sid=early, fast=True)
+            else:
+                self.publish(Suggestion(early, "error", reason="", error="Your name came up, but nothing was asked."))
+            return
+        mine = is_question_for_me(text, is_me, self.cfg.my_name, self.cfg.auto, self.i_just_spoke())
+        if not mine and self.local is not None and not is_me and is_request(text) \
+                and re.search(r"\byou(r)?\b", text, re.I):
+            mine = self.local.is_for_me([(l.speaker, l.text) for l in self.recent_lines()[-6:]])
+        if mine:
             now = time.monotonic()
             if now - self._last_auto >= self.cfg.min_gap_s:
                 self._last_auto = now
-                self.request("reply", "You were asked a question")
+                self.request("reply", "You were asked", fast=True)
 
     def recent_lines(self) -> list[Line]:
         cutoff = time.monotonic() - self.cfg.context_s
@@ -156,9 +233,10 @@ class Suggester:
         head = "\n\n".join(context) + "\n\n" if context else ""
         return f"{head}Meeting transcript (most recent last):\n{transcript}\n\n{ask}", restore
 
-    def request(self, mode: str = "reply", reason: str = "") -> None:
-        """Ask for a suggestion in the background; publishes thinking -> ready/error."""
-        sid = next(self._ids)
+    def request(self, mode: str = "reply", reason: str = "", sid: int | None = None, fast: bool = False) -> None:
+        """Ask for a suggestion in the background; publishes thinking -> ready/error.
+        fast: you were just asked something: the fastest model, so the card is there in a second or two."""
+        sid = sid if sid is not None else next(self._ids)
         ok, why = self.claude.available() if self.claude else (False, "No Claude client")
         if not ok:
             self.publish(Suggestion(sid, "off", mode=mode, reason=reason, error=why))
@@ -168,6 +246,7 @@ class Suggester:
         if self._busy:
             return
         self._busy = True
+        self._early.clear()
         self.publish(Suggestion(sid, "thinking", mode=mode, reason=reason))
 
         def run():
@@ -175,14 +254,23 @@ class Suggester:
                 prompt, red = self.build_prompt(mode)
                 log.debug("Suggestion prompt:\n%s", prompt)
                 t0 = time.perf_counter()
-                text = red.restore(self.claude.complete(SYSTEM, prompt, max_tokens=2000))
-                log.info("Suggestion in %.1f s", time.perf_counter() - t0)
+                model = getattr(getattr(self.claude, "cfg", None), "fast_model", "") if fast else ""
+                try:
+                    raw = self.claude.complete(SYSTEM, prompt, max_tokens=1200 if model else 2000,
+                                               effort="low", model=model or None)
+                except Exception as exc:
+                    if not model:
+                        raise
+                    log.warning("Fast model %s failed (%s); using the main model", model, exc)
+                    raw = self.claude.complete(SYSTEM, prompt, max_tokens=2000)
+                ask, text = split_reply(red.restore(raw))
+                log.info("Suggestion in %.1f s%s", time.perf_counter() - t0, f" ({model})" if model else "")
                 self._last_text = text
                 heard = [f"{l.speaker}: {l.text}" for l in self.recent_lines()[-4:]]
                 self.history.append({"id": sid, "mode": mode, "reason": reason, "text": text, "heard": heard,
                                      "at": time.strftime("%H:%M:%S")})
                 used = f" · used {', '.join(self.last_sources)}" if self.last_sources else ""
-                self.publish(Suggestion(sid, "ready", text=text, mode=mode, reason=reason + used))
+                self.publish(Suggestion(sid, "ready", text=text, mode=mode, reason=reason + used, ask=ask))
             except Exception as exc:
                 from .errors import report
                 self.publish(Suggestion(sid, "error", mode=mode, reason=reason,

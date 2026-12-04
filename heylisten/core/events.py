@@ -36,6 +36,7 @@ class Term:
     seen: int = 1
     hidden: bool = False      # closed with ✕ (for now) or marked "not a term"
     can_retry: bool = False   # a local LLM or Claude can look for another meaning
+    liked: bool = False       # 👍 helpful: keep showing it
 
 
 @dataclass(frozen=True)
@@ -73,11 +74,13 @@ class Suggestion:
     """A draft reply from Claude. Always a draft: you decide what to say."""
 
     id: int
-    status: str               # thinking | ready | error | off
+    status: str               # listening (heard your name) | thinking | ready | error | off
     text: str = ""
     mode: str = "reply"       # reply | shorter | question
     reason: str = ""          # "You were asked a question", "Ctrl+Shift+Space", ...
     error: str = ""
+    ask: str = ""             # what they're asking you, in a few words
+    heard: str = ""           # the words that set it off (live, before they finished)
 
 
 @dataclass(frozen=True)

@@ -82,6 +82,7 @@ class Entry:
     ignored: bool = False          # "Not a term": never flag it
     rejected: list[str] = field(default_factory=list)   # meanings you marked wrong
     context: str = ""              # the (redacted) line it was last heard in, to pick the right meaning
+    liked: bool = False            # 👍 helpful: keep showing it, and words like it
 
     def hidden(self, today: str | None = None) -> bool:
         today = today or time.strftime("%Y-%m-%d")
@@ -115,6 +116,7 @@ class Glossary:
                 e.hidden_until = u.get("hidden_until", "")
                 e.ignored = bool(u.get("ignored", False))
                 e.rejected = list(u.get("rejected", []))
+                e.liked = bool(u.get("liked", False))
                 if u.get("auto") is not None:
                     e.auto = bool(u["auto"])
                 self.entries[key] = e
@@ -173,6 +175,8 @@ class Glossary:
                     u["ignored"] = True
                 if e.rejected:
                     u["rejected"] = e.rejected[-5:]
+                if e.liked:
+                    u["liked"] = True
                 if not e.from_seed and not e.auto:
                     u["auto"] = False
                 if u:
@@ -243,6 +247,7 @@ class DefinitionLookup:
         self.cloud = cloud
         self.claude = claude
         self.system = DEFINE_SYSTEM.format(about=about or DEFAULT_ABOUT)
+        self.taste = lambda: ([], [])     # (words you found helpful, words you don't need): what you like to know
 
     def providers(self) -> list[str]:
         out = []
@@ -264,7 +269,7 @@ class DefinitionLookup:
         for name in providers:
             try:
                 fn = getattr(self, f"_{name}")
-                text = fn(term) if name == "wikipedia" else fn(self.prompt(term, context, rejected))
+                text = fn(term) if name == "wikipedia" else fn(self.prompt(term, context, rejected, *self.taste()))
             except Exception as exc:
                 log.warning("%s lookup for %r failed: %s", name, term, exc)
                 continue
@@ -276,13 +281,19 @@ class DefinitionLookup:
         return None, ""
 
     @staticmethod
-    def prompt(term: str, context: str, rejected: list[str]) -> str:
+    def prompt(term: str, context: str, rejected: list[str], liked: list[str] = (), skipped: list[str] = ()) -> str:
         out = f"Term: {term}"
         if context:
             out += f'\nHeard in: "{context}"'
         if rejected:
             out += ("\nThese meanings are WRONG here, give the next most likely one (or UNKNOWN):\n"
                     + "\n".join(f"- {r}" for r in rejected))
+        if liked or skipped:
+            out += "\nWhat this listener likes to know (decide COMMON the same way):"
+            if liked:
+                out += "\n- found these helpful: " + ", ".join(liked)
+            if skipped:
+                out += "\n- already knew or didn't need: " + ", ".join(skipped)
         return out
 
     def _ollama(self, prompt: str) -> str:
@@ -324,12 +335,32 @@ class TermsService:
         self._q: queue.Queue[str] = queue.Queue()
         self._pending: set[str] = set()
         self._lock = threading.RLock()
+        lookup.taste = self.taste
         threading.Thread(target=self._worker, name="term-lookup", daemon=True).start()
+
+    def taste(self, n: int = 15) -> tuple[list[str], list[str]]:
+        """Your 👍 words and the ones you marked known / not a term (most recent last, not built-ins)."""
+        es = list(self.glossary.entries.values())
+        liked = [e.term for e in es if e.liked][-n:]
+        skipped = [e.term for e in es if (e.known or e.ignored) and not e.liked and not e.from_seed][-n:]
+        return liked, skipped
+
+    def like(self, key: str, on: bool = True) -> None:
+        """👍 Helpful: keep showing it (not "I know this"), and look for more words like it."""
+        with self._lock:
+            e = self.glossary.get(key)
+            if e is None:
+                return
+            e.liked = on
+            if on:
+                e.known, e.ignored, e.hidden_until = False, False, ""
+            self.glossary.save()
+            self.publish(self.event(e))
 
     def event(self, e: Entry) -> Term:
         status = "found" if e.definition else ("looking" if e.key in self._pending else "missing")
         return Term(e.key, e.term, e.definition, e.source, e.known, status, e.seen, hidden=e.hidden(),
-                    can_retry=bool(self.lookup.llm_providers()))
+                    can_retry=bool(self.lookup.llm_providers()), liked=e.liked)
 
     def _queue(self, e: Entry) -> None:
         if e.key not in self._pending and self.lookup.providers():
@@ -466,7 +497,7 @@ class TermsService:
             with self._lock:
                 if definition:
                     e.definition, e.source = definition, source
-                elif source == "common" and not e.from_seed:
+                elif source == "common" and not e.from_seed and not e.liked:
                     e.ignored = True      # an everyday word: stop flagging it
                 self._pending.discard(key)
                 self.glossary.save()
