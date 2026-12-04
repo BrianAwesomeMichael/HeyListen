@@ -60,6 +60,8 @@ class NotesConfig:
     enabled: bool = True
     folder: str = ""        # empty = Dropbox\Meeting Notes (or Documents\Meeting Notes without Dropbox)
     title: str = ""         # empty = "Meeting HH-MM"
+    import_screenshots: bool = True   # copy screenshots / screen recordings taken during the meeting into its notes
+    screenshot_folders: list[str] = field(default_factory=list)   # more folders to look in (default: Windows' own)
 
 
 @dataclass

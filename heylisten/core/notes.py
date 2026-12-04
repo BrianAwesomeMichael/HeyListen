@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from .events import Caption, Event, SpeakerUpdate, Term
+from .screenshots import is_video
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +35,16 @@ class Line:
 
 def safe_filename(name: str) -> str:
     return re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "-", name).strip(" .-") or "Meeting"
+
+
+def shot_markdown(when: datetime, rel: str) -> str:
+    if is_video(rel):
+        return f"**{when:%H:%M:%S}** [▶ Screen recording]({_link(rel)})"
+    return f"**{when:%H:%M:%S}**  \n![Screenshot {when:%H:%M:%S}]({_link(rel)})"
+
+
+def _link(rel: str) -> str:
+    return "<" + rel + ">"
 
 
 class NotesWriter:
@@ -62,9 +73,14 @@ class NotesWriter:
         """Folder next to the notes file for screenshots."""
         return self.folder / f"{self.path.stem} files"
 
-    def add_screenshot(self, when: datetime, path: Path) -> None:
+    def add_screenshot(self, when: datetime, path: Path, external: bool = False) -> None:
+        """external: taken outside HeyListen (Win+Shift+S, PrtScn, a screen recording) and copied in."""
+        try:
+            rel = path.relative_to(self.folder).as_posix()
+        except ValueError:
+            rel = path.as_posix()            # a big recording linked where it is
         with self._lock:
-            self.shots.append((when, path.relative_to(self.folder).as_posix()))
+            self.shots.append((when, rel))
         self._schedule()
 
     def set_off_record(self, on: bool) -> None:
@@ -174,23 +190,22 @@ class NotesWriter:
                 out += ["## Agenda", ""] + [f"- {a}" for a in m.agenda] + [""]
         for section in self.extra_sections:     # summary and to-dos: what you read first
             out += [section.rstrip(), ""]
-        if terms:
-            out += ["## Terms to know", ""]
-            for t in terms:
-                definition = t.definition or "(no definition found)"
-                src = f" _({t.source})_" if t.source and t.source not in ("glossary", "yours") else ""
-                out.append(f"- **{t.term}**: {definition}{src}")
-            out.append("")
+        shots = sorted(self.shots)
+        if shots:
+            out += ["## Screenshots", "", f"_{len(shots)} taken during the meeting, copied here with the notes._", ""]
+            for when, rel in shots:
+                out += [shot_markdown(when, rel), ""]
         out += ["## Transcript", ""]
         prev_name, prev_end, para = None, None, []
-        shots = sorted(self.shots)
+        pending = list(shots)
         for l in lines:
-            while shots and shots[0][0] <= l.start:
-                when, rel = shots.pop(0)
+            while pending and pending[0][0] <= l.start:
+                when, rel = pending.pop(0)
                 if para:
                     out += [" ".join(para), ""]
                     para, prev_name = [], None
-                out += [f"**{when:%H:%M:%S} Screenshot:** ![Screenshot {when:%H:%M:%S}](<{rel}>)", ""]
+                out += [f"_{when:%H:%M:%S} · {'screen recording' if is_video(rel) else 'screenshot'} taken "
+                        f"(see Screenshots)_", ""]
             name = self.speaker_name(l)
             if name == prev_name and prev_end and (l.start - prev_end).total_seconds() < MERGE_GAP_S:
                 if not para[-1].rstrip().endswith((".", "?", "!", ",", ":", ";")):
@@ -203,8 +218,13 @@ class NotesWriter:
             prev_name, prev_end = name, l.start
         if para:
             out += [" ".join(para), ""]
-        for when, rel in shots:
-            out += [f"**{when:%H:%M:%S} Screenshot:** ![Screenshot {when:%H:%M:%S}](<{rel}>)", ""]
+        if terms:                                # learned during the meeting: last, folded in the viewer
+            out += ["## Terms to know", ""]
+            for t in terms:
+                definition = t.definition or "(no definition found)"
+                src = f" _({t.source})_" if t.source and t.source not in ("glossary", "yours") else ""
+                out.append(f"- **{t.term}**: {definition}{src}")
+            out.append("")
         return "\n".join(out)
 
     def write(self) -> None:

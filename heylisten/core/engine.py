@@ -488,6 +488,17 @@ class Engine:
         if self.notes is not None:
             self.notes.add_screenshot(datetime.now(), path)
 
+    def _import_screenshots(self) -> None:
+        """Screenshots and screen recordings you took between Start and End go with the notes."""
+        if not self.config.notes.import_screenshots or self.off_record or self.notes is None:
+            return
+        try:
+            from .screenshots import import_shots, screenshot_folders
+            start = self.started_at or self.notes.started
+            import_shots(self.notes, start, datetime.now(), screenshot_folders(self.config.notes.screenshot_folders))
+        except Exception:
+            log.exception("Could not copy this meeting's screenshots")
+
     def delete_meeting(self) -> None:
         """Delete everything this meeting saved: notes, screenshots, and its audio if recorded."""
         import shutil
@@ -541,6 +552,7 @@ class Engine:
             except Exception:
                 log.exception("Could not save voiceprints")
         if self.notes is not None:
+            self._import_screenshots()
             self.notes.close()
         self.set_recording(False)
         if self._running:

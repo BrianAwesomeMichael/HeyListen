@@ -4,6 +4,7 @@ note (summary, to-dos, screenshots, transcript) on the right."""
 from __future__ import annotations
 
 from pathlib import Path
+from urllib.parse import quote, unquote
 
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QTextCursor, QTextImageFormat
@@ -47,12 +48,64 @@ def fit_images(browser: QTextBrowser, max_w: int, folder: Path) -> None:
         block = block.next()
 
 
-def note_markdown(path: Path) -> str:
+ORDER = ["Summary", "Decisions", "Action items", "Agenda", "Screenshots", "Transcript", "Terms to know"]
+FOLDED_BY_DEFAULT = {"Terms to know"}
+
+
+def split_sections(text: str) -> tuple[str, list[tuple[str, str]]]:
+    """Markdown -> (everything before the first "## " heading, [(heading, body)])."""
+    pre, sections, title, body = [], [], None, []
+    for line in text.splitlines():
+        if line.startswith("## "):
+            if title is not None:
+                sections.append((title, "\n".join(body).strip("\n")))
+            title, body = line[3:].strip(), []
+        elif title is None:
+            pre.append(line)
+        else:
+            body.append(line)
+    if title is not None:
+        sections.append((title, "\n".join(body).strip("\n")))
+    return "\n".join(pre).strip("\n"), sections
+
+
+def ordered(sections: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Summary and to-dos first, then screenshots and the transcript; terms last (older notes had them first)."""
+    def key(item):
+        i, (title, _) = item
+        if title in ORDER:
+            return (ORDER.index(title), i)
+        return (ORDER.index("Screenshots") - 0.5, i)          # anything else: after the wrap-up
+    return [s for _, s in sorted(enumerate(sections), key=key)]
+
+
+def _count(title: str, body: str) -> str:
+    if title == "Transcript":
+        n = sum(1 for l in body.splitlines() if l.startswith("**"))
+        return f"{n} part{'s' if n != 1 else ''}"
+    if title == "Screenshots":
+        n = body.count("![") + body.count("▶")
+        return f"{n}"
+    n = sum(1 for l in body.splitlines() if l.lstrip().startswith(("- ", "* ")))
+    return f"{n}" if n else ""
+
+
+def note_markdown(path: Path, folded: set[str]) -> str:
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError as exc:
         return f"_Couldn't open this note: {exc}_"
-    return text.replace("_Saved automatically by HeyListen. Machine transcript: check before relying on it._", "")
+    text = text.replace("_Saved automatically by HeyListen. Machine transcript: check before relying on it._", "")
+    pre, sections = split_sections(text)
+    out = [pre, ""]
+    for title, body in ordered(sections):
+        href = "fold:" + quote(title)
+        if title in folded:
+            n = _count(title, body)
+            out += [f"## [▸ {title}]({href})" + (f" <small>({n})</small>" if n else ""), ""]
+        else:
+            out += [f"## [▾ {title}]({href})", "", body, ""]
+    return "\n".join(out)
 
 
 class NotesView(QWidget):
@@ -62,6 +115,7 @@ class NotesView(QWidget):
         self.root = tray.config.notes_path
         self.notes: list[NoteInfo] = []
         self.current: NoteInfo | None = None
+        self.folded: set[str] = set(FOLDED_BY_DEFAULT)   # click a heading to fold / unfold; kept while open
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         split = QSplitter(Qt.Horizontal)
@@ -100,7 +154,8 @@ class NotesView(QWidget):
         top.addWidget(self.folder_btn)
         rl.addLayout(top)
         self.reader = QTextBrowser()
-        self.reader.setOpenExternalLinks(True)
+        self.reader.setOpenLinks(False)          # headings fold; other links open outside
+        self.reader.anchorClicked.connect(self._link)
         rl.addWidget(self.reader, 1)
         split.addWidget(right)
         split.setSizes([300, 700])
@@ -170,9 +225,27 @@ class NotesView(QWidget):
         self.where.setText("  ·  ".join(x for x in (n.client, n.job, n.kind) if x) or str(n.path.parent))
         self.reader.setSearchPaths([str(n.path.parent)])
         self.reader.document().setBaseUrl(QUrl.fromLocalFile(str(n.path.parent) + "/"))
-        self.reader.setMarkdown(note_markdown(n.path))
+        self._render(keep_scroll=False)
+
+    def _render(self, keep_scroll: bool = True) -> None:
+        n = self.current
+        if n is None:
+            return
+        pos = self.reader.verticalScrollBar().value()
+        self.reader.setMarkdown(note_markdown(n.path, self.folded))
         fit_images(self.reader, max(300, min(900, self.reader.viewport().width() - 40)), n.path.parent)
-        self.reader.verticalScrollBar().setValue(0)
+        self.reader.verticalScrollBar().setValue(pos if keep_scroll else 0)
+
+    def _link(self, url: QUrl) -> None:
+        s = url.toString()
+        if s.startswith("fold:"):
+            title = unquote(s[5:])
+            self.folded.symmetric_difference_update({title})
+            self._render()
+            return
+        if url.isRelative() and self.current is not None:
+            url = QUrl.fromLocalFile(str(self.current.path.parent / unquote(url.path())))
+        QDesktopServices.openUrl(url)         # web links, and screen recordings / screenshots full size
 
     def _show_folder(self) -> None:
         target = self.current.path.parent if self.current else self.root
