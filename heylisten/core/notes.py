@@ -36,7 +36,9 @@ def safe_filename(name: str) -> str:
 
 
 class NotesWriter:
-    def __init__(self, folder: Path, title: str = "", started: datetime | None = None, delay_s: float = 1.0):
+    def __init__(self, folder: Path, title: str = "", started: datetime | None = None, delay_s: float = 1.0,
+                 meeting=None):
+        self.meeting = meeting
         self.started = started or datetime.now()
         self.title = title or f"Meeting {self.started:%H-%M}"
         self.folder = folder
@@ -103,6 +105,17 @@ class NotesWriter:
                f"{self.started:%A %d %B %Y} · {self.started:%H:%M}–{end:%H:%M}"
                + (f" · Speakers: {', '.join(people)}" if people else ""), "",
                "_Saved automatically by HeyListen. Machine transcript: check before relying on it._", ""]
+        m = self.meeting
+        if m is not None:
+            out += [f"**Calendar:** {m.start:%H:%M}–{m.end:%H:%M}"
+                    + (f" · **Client:** {m.client}" if m.client not in ("Unsorted",) else ""), ""]
+            if m.external:
+                out += ["**Attendees:** " + ", ".join(
+                    f"{p.name} ({p.email})" if p.email else p.name for p in m.external), ""]
+            if m.internal:
+                out += ["**Us:** " + ", ".join(p.name for p in m.internal), ""]
+            if m.agenda:
+                out += ["## Agenda", ""] + [f"- {a}" for a in m.agenda] + [""]
         if terms:
             out += ["## Terms to know", ""]
             for t in terms:

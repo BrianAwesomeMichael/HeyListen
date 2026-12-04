@@ -27,6 +27,8 @@ SYSTEM = (
     "You help the user, shown as 'Me', take part in a live work meeting, often a healthcare care-team meeting. "
     "You get a short, partly anonymized transcript: 'Person A', 'Person B' and so on are other people; "
     "[NAME], [DATE], [ID] mark removed details. The transcript is machine speech recognition and may have errors. "
+    "You may also get the meeting's agenda and passages from Me's own reference documents; use them to keep "
+    "the reply on topic and accurate. "
     "Write exactly what Me could say next: one or two short, natural spoken sentences in plain language. "
     "No preamble, no quotes, no options. Do not invent facts, numbers, results or patient details that are not "
     "in the transcript. If a good answer needs information Me may not have, give a brief honest reply or a "
@@ -70,6 +72,10 @@ class Suggester:
         self.redactor = redactor or Redactor()
         self.lines: deque[Line] = deque(maxlen=200)
         self.names: set[str] = set()
+        self.meeting = None            # Meeting from the calendar: title, client, agenda
+        self.knowledge = None          # Knowledge: your reference documents
+        self.knowledge_chars = 3000
+        self.last_sources: list[str] = []   # reference files used in the last suggestion
         self._ids = itertools.count(1)
         self._last_auto = 0.0
         self._last_text = ""
@@ -104,12 +110,32 @@ class Suggester:
             names.add(me)
         restore = Redaction("")
         out = []
-        for line in self.recent_lines():
-            if line.is_me:
+        lines = self.recent_lines()
+        context = []
+        if self.meeting is not None:
+            m = self.meeting
+            title = self.redactor.redact(m.title, names, me=me).text
+            client = m.client if m.client not in ("Internal", "Unsorted", "Other") else ""
+            context.append(f"Meeting: {title}" + (f" (client: {client})" if client else ""))
+            if m.agenda:
+                agenda = "\n".join(f"- {self.redactor.redact(a, names, me=me).text}" for a in m.agenda)
+                context.append(f"Agenda:\n{agenda}")
+        self.last_sources = []
+        if self.knowledge is not None:
+            self.knowledge.reload()
+            query = " ".join(l.text for l in lines) + " " + " ".join(self.meeting.agenda if self.meeting else [])
+            passages = self.knowledge.search(query, max_chars=self.knowledge_chars)
+            if passages:
+                self.last_sources = list(dict.fromkeys(p.source for p in passages))
+                refs = "\n\n".join(f"[{p.source}]\n{p.text}" for p in passages)
+                context.append("Reference notes from Me's own documents (use them when relevant; "
+                               f"prefer their wording and facts):\n{refs}")
+        for line in lines:
+            if line.is_me or self.redactor.is_me(line.speaker, me):
                 who = "Me"
             elif line.speaker in names:
                 who = self.redactor.person(line.speaker)
-                restore.people[who] = line.speaker
+                restore.people[who] = line.speaker.split()[0]   # replies use first names
             else:
                 who = line.speaker            # "Speaker 2", "Meeting", "Room"
             red = self.redactor.redact(line.text, names, me=me)
@@ -121,7 +147,8 @@ class Suggester:
         ask = MODES[mode].format(previous=prev.text)
         transcript = "\n".join(out)
         restore.text = transcript
-        return f"Meeting transcript (most recent last):\n{transcript}\n\n{ask}", restore
+        head = "\n\n".join(context) + "\n\n" if context else ""
+        return f"{head}Meeting transcript (most recent last):\n{transcript}\n\n{ask}", restore
 
     def request(self, mode: str = "reply", reason: str = "") -> None:
         """Ask for a suggestion in the background; publishes thinking -> ready/error."""
@@ -145,7 +172,8 @@ class Suggester:
                 text = red.restore(self.claude.complete(SYSTEM, prompt, max_tokens=2000))
                 log.info("Suggestion in %.1f s", time.perf_counter() - t0)
                 self._last_text = text
-                self.publish(Suggestion(sid, "ready", text=text, mode=mode, reason=reason))
+                used = f" · used {', '.join(self.last_sources)}" if self.last_sources else ""
+                self.publish(Suggestion(sid, "ready", text=text, mode=mode, reason=reason + used))
             except Exception as exc:
                 log.warning("Suggestion failed: %s", exc)
                 self.publish(Suggestion(sid, "error", mode=mode, reason=reason, error=str(exc)))

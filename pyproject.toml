@@ -17,6 +17,12 @@ dependencies = [
     "soundcard>=0.4.3; sys_platform == 'win32'",  # system audio (WASAPI loopback)
     "wordfreq>=3.0",      # spotting uncommon words for the terms panel
     "anthropic>=2.0",     # suggested replies (optional at runtime: needs sign-in)
+    "icalendar>=6.0",     # Google Calendar via its secret iCal address
+    "recurring-ical-events>=3.0",
+    "google-api-python-client>=2.0",   # Google Calendar via OAuth (optional)
+    "google-auth-oauthlib>=1.0",
+    "pypdf>=4.0",         # reference documents
+    "python-docx>=1.0",
     # CUDA runtime libraries for faster-whisper (CTranslate2) on NVIDIA GPUs.
     "nvidia-cublas-cu12; sys_platform != 'darwin'",
     "nvidia-cudnn-cu12>=9,<10; sys_platform != 'darwin'",

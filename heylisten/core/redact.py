@@ -66,13 +66,20 @@ class Redactor:
     def __init__(self, keep_terms: Iterable[str] = ()):
         """keep_terms: words never treated as names (glossary terms like "Foley")."""
         self.keep = {t.lower() for t in keep_terms}
-        self.people: dict[str, str] = {}   # real name -> placeholder (stable for a meeting)
+        self.people: dict[str, str] = {}   # first name (lowercase) -> placeholder (stable for a meeting)
 
     def person(self, name: str) -> str:
-        if name not in self.people:
+        """Stable placeholder per person; "Jaymi" and "Jaymi Lopez" are the same person."""
+        key = name.split()[0].lower() if name.split() else name.lower()
+        if key not in self.people:
             letter = chr(ord("A") + len(self.people) % 26)
-            self.people[name] = f"Person {letter}"
-        return self.people[name]
+            self.people[key] = f"Person {letter}"
+        return self.people[key]
+
+    @staticmethod
+    def is_me(name: str, me: str) -> bool:
+        return bool(me and name.split() and me.split()
+                    and name.split()[0].lower() == me.split()[0].lower())
 
     def redact(self, text: str, names: Iterable[str] = (), me: str = "") -> Redaction:
         out = text
@@ -81,13 +88,13 @@ class Redactor:
         used: dict[str, str] = {}
         # Known people, longest names first ("Jaymi Lopez" before "Jaymi").
         for name in sorted({n for n in names if n}, key=len, reverse=True):
-            placeholder = "Me" if me and name.lower() == me.lower() else self.person(name)
+            placeholder = "Me" if self.is_me(name, me) else self.person(name)
             parts = [name] + ([name.split()[0]] if " " in name else [])
             for part in parts:
                 pat = re.compile(rf"\b{re.escape(part)}\b", re.I)   # "Jaymi's" -> "Person A's"
                 if pat.search(out):
                     out = pat.sub(placeholder, out)
-                    used[placeholder] = name
+                    used[placeholder] = name.split()[0]   # put back as the first name, as people speak
         # Titles followed by a surname: "Dr. Patel" -> "Dr. [NAME]".
         out = re.sub(rf"\b({TITLES})\s+[A-Z][a-z'’-]+\b", r"\1 [NAME]", out)
 

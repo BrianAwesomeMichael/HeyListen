@@ -23,9 +23,12 @@ import numpy as np
 from ..config import Config
 from .audio import LoopbackSource, MicSource
 from .events import Caption, Event, Notice, SpeakerUpdate, Status
+from .knowledge import Knowledge, reference_folders
 from .llm import Claude
+from .meeting import Meeting
 from .naming import NameGuesser
 from .notes import NotesWriter
+from .people import PeopleBook, resolve_name
 from .redact import Redactor
 from .suggest import Suggester
 from .transcriber import StreamingTranscriber, WhisperRunner
@@ -53,11 +56,19 @@ def build_sources(config: Config) -> list:
 
 
 class Engine:
-    def __init__(self, config: Config, sources: list | None = None, notes_title: str = ""):
+    def __init__(self, config: Config, sources: list | None = None, notes_title: str = "",
+                 meeting: Meeting | None = None, runner: WhisperRunner | None = None,
+                 people: PeopleBook | None = None):
+        """meeting: the calendar event this session belongs to (title, client, agenda,
+        attendees). runner: a Whisper model already loaded by the tray app."""
         self.config = config
+        self.meeting = meeting
+        self.people = people if people is not None else PeopleBook(config.data_path / "people.json")
+        if meeting is not None:
+            self.people.add_meeting(meeting)
         self.sources = sources if sources is not None else build_sources(config)
         self._subscribers: list[Callable[[Event], None]] = []
-        self.runner = WhisperRunner(config.stt)
+        self.runner = runner or WhisperRunner(config.stt)
         ids = itertools.count(1)
         self.transcribers = [StreamingTranscriber(self.runner, config.segmenter, self._on_transcript, s.name, ids)
                              for s in self.sources]
@@ -68,8 +79,15 @@ class Engine:
         self.claude = Claude(config.cloud)
         self.redactor = Redactor()
         self.suggester = Suggester(config.suggestions, self.claude, self._publish, self.redactor)
+        self.suggester.meeting = meeting
+        self.client = meeting.client if meeting else "Unsorted"
+        self.knowledge: Knowledge | None = None
+        if config.knowledge.enabled:
+            self.knowledge = Knowledge(reference_folders(config.notes_path, self.client, config.knowledge.folder_name))
+            self.suggester.knowledge = self.knowledge
+            self.suggester.knowledge_chars = config.knowledge.max_chars
         self.notes: NotesWriter | None = None
-        self.notes_title = notes_title or config.notes.title
+        self.notes_title = notes_title or (meeting.title if meeting else "") or config.notes.title
         self._final_lock = threading.Lock()
         self._recent: deque[tuple[float, str, int, str]] = deque(maxlen=40)  # (t, source, id, norm text)
         self._running = False
@@ -95,26 +113,46 @@ class Engine:
         embedder = Embedder(cfg.model, data / "models")
         voicebook = VoiceBook(data / "voices.json")
         self.speakers = SpeakerTracker(cfg, embedder, voicebook, self._on_speaker_update)
+        self.speakers.resolve = self.resolve
         self._refresh_names()
         log.info("Speaker model loaded; %d saved voices in %s", len(voicebook.people), data)
 
     def _on_speaker_update(self, update: SpeakerUpdate) -> None:
         log.info("%s -> %s (%s, %s)", update.label, update.display, update.status, update.source)
+        if update.status == "named" and update.name:
+            try:
+                self.people.remember_name(update.name)
+            except Exception:
+                log.exception("Could not update people.json")
         self._refresh_names()
         self._publish(update)
 
     def _refresh_names(self) -> None:
-        names = self.known_names()
-        self.runner.hotwords = " ".join(names)
-        self.suggester.names = set(names)
+        voices = self.speakers.known_names() if self.speakers is not None else []
+        attendees = self.meeting.names() if self.meeting else []
+        # Whisper hints: today's attendees (first and full names) and known voices.
+        hints = list(dict.fromkeys([n.split()[0] for n in attendees] + attendees + voices))
+        self.runner.hotwords = " ".join(hints)[:400]
+        self.suggester.names = set(attendees) | set(voices) | {n.split()[0] for n in attendees}
 
     def rename_speaker(self, speaker_id: int, name: str | None) -> None:
         """The user named (or un-named) a voice. Safe to call from any thread."""
         if self.speakers is not None:
             self.speakers.set_name(speaker_id, name, "named", "you")
 
+    def resolve(self, heard: str) -> str:
+        """A heard first name -> the full name of a matching attendee or known person."""
+        return resolve_name(heard, self.meeting.attendees if self.meeting else [], self.people)
+
     def known_names(self) -> list[str]:
-        return self.speakers.known_names() if self.speakers is not None else []
+        """Names to offer when naming a voice: today's attendees first, then known voices, then everyone else."""
+        names = []
+        if self.meeting:
+            names += [p.name for p in self.meeting.external] + [p.name for p in self.meeting.internal]
+        if self.speakers is not None:
+            names += self.speakers.known_names()
+        names += self.people.names(self.client)[:40]
+        return list(dict.fromkeys(n for n in names if n))
 
     def speaker_display(self, speaker_id: int | None, source: str) -> str:
         if self.speakers is not None and speaker_id is not None:
@@ -187,8 +225,9 @@ class Engine:
                     event = dataclasses.replace(event, speaker_id=sid)
                     if self.config.speakers.auto_name:
                         for g in self.guesser.observe(sid, event.text, event.end_s, self.speakers.name_of(sid)):
-                            log.info("Name guess: Speaker %s is %s (%s)", g.speaker_id, g.name, g.reason)
-                            self.speakers.apply_guess(g.speaker_id, g.name, g.confirmed)
+                            full = self.resolve(g.name)
+                            log.info("Name guess: Speaker %s is %s (%s)", g.speaker_id, full, g.reason)
+                            self.speakers.apply_guess(g.speaker_id, full, g.confirmed)
                 except Exception:
                     log.exception("Speaker identification failed")
             if event.text and self.terms is not None:
@@ -206,7 +245,8 @@ class Engine:
         """Load the models and start listening. Blocks until listening."""
         try:
             if self.config.notes.enabled:
-                self.notes = NotesWriter(self.config.notes_path, self.notes_title, datetime.now())
+                self.notes = NotesWriter(self.config.notes_path / self.client, self.notes_title, datetime.now(),
+                                         meeting=self.meeting)
                 self.subscribe(self.notes)
                 self._publish(Notice("notes", f"Notes auto-save to {self.notes.path}", str(self.notes.path)))
             if self.config.terms.enabled:

@@ -35,6 +35,13 @@ def test_me_is_me():
     assert r.text.startswith("Me,")
 
 
+def test_full_and_first_name_are_one_person_and_me_by_first_name():
+    red = Redactor()
+    r = red.redact("Jaymi Lopez said Jaymi will ask Alex Kim.", names=["Jaymi Lopez", "Jaymi", "Alex Kim"], me="Alex")
+    assert r.text == "Person A said Person A will ask Me."
+    assert r.restore("Thanks Person A") == "Thanks Jaymi"
+
+
 def test_question_detection():
     assert is_question_for_me("Alex, any objection?", False, "Alex", "addressed")
     assert is_question_for_me("What do you think, Alex?", False, "Alex Kim", "addressed")

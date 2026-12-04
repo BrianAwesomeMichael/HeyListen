@@ -40,6 +40,10 @@ QPushButton:checked {{ background: {ACCENT_BG}; border-color: {ACCENT}; color: {
 #IconButton:hover {{ background: {PILL}; color: {TEXT}; }}
 #FooterMain {{ font-size: 12px; color: {TEXT_BODY}; background: transparent; }}
 #TermsPanel {{ border-left: 1px solid {BORDER}; }}
+#AgendaPanel {{ border-right: 1px solid {BORDER}; }}
+#AgendaItem {{ border-radius: 8px; padding: 8px 12px; color: {TEXT_BODY}; font-size: 13px; background: {SURFACE}; }}
+#AgendaItem:hover {{ background: {PILL}; }}
+#PersonName {{ font-size: 13px; color: {TEXT_BODY}; padding: 2px 0; }}
 #TermCard {{ background: {SURFACE}; border-radius: 10px; }}
 #TermCard QLabel, #TermCard QPushButton {{ background: transparent; }}
 #TermTitle {{ font-size: 15px; font-weight: 600; color: {TERM}; }}

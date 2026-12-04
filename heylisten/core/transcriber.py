@@ -102,6 +102,8 @@ class WhisperRunner:
         self.hotwords = ""   # names Whisper should prefer, e.g. "Jaymi Dr. Patel"
 
     def load(self, emit_status: Callable[[Status], None]) -> None:
+        if self.model is not None:   # already loaded (the tray app reuses one model across meetings)
+            return
         add_cuda_dll_dirs()
         import ctranslate2
         from faster_whisper import WhisperModel

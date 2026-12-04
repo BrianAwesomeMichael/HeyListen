@@ -6,6 +6,27 @@
 # Dropbox/OneDrive: voiceprints are biometric data.
 data_dir = ""
 
+[company]
+# "Us": attendees with these email domains are never used to pick the client.
+name = "GoMeditech"
+domains = ["gomeditech.com"]
+
+[calendar]
+# Connect Google Calendar in config.local.toml (not here: this file is in git).
+# ics_url = "https://calendar.google.com/calendar/ical/.../basic.ics"   # secret iCal address
+# google_credentials = "C:/path/to/client_secret.json"                # or OAuth (see README)
+remind_minutes = [10, 5, 1]
+poll_minutes = 5
+auto_listen = false       # true = start listening by itself when a meeting starts
+lookahead_hours = 18
+
+[knowledge]
+# Reference documents for suggestions: put .pdf .docx .md .txt files in
+# "Meeting Notes/_Reference" (all meetings) or "Meeting Notes/<Client>/_Reference".
+enabled = true
+folder_name = "_Reference"
+max_chars = 3000          # most reference text sent with one suggestion
+
 [audio]
 # mic = the room / your laptop mic; system = what the PC is playing (the far side of
 # a Teams, Zoom or Meet call). Use ["system"] alone with headphones-only calls.
@@ -43,7 +64,7 @@ min_new_speaker_s = 1.2   # shorter lines never start a new speaker
 
 [notes]
 enabled = true            # notes are always saved locally while this is on
-folder = ""               # empty = Documents\Meeting Notes
+folder = ""               # empty = Dropbox\Meeting Notes\<Client>\ (Documents if no Dropbox)
 title = ""                # empty = "Meeting HH-MM"; or pass --title "Care Team Sync"
 
 [terms]
@@ -77,3 +98,14 @@ always_on_top = true
 width = 1180
 height = 640
 show_terms = true
+
+# Clients: a meeting is filed under the first client whose domain an attendee has.
+# Meetings with only us go to "Internal"; other outside domains get a folder named
+# after the domain (acme-health.com -> "Acme Health"). Later: ClickUp / our server.
+[[clients]]
+name = "Boston"           # Boston Scientific
+domains = ["bsci.com", "bostonscientific.com"]
+
+[[clients]]
+name = "Abbott"
+domains = ["abbott.com"]

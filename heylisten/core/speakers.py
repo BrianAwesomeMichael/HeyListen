@@ -136,6 +136,7 @@ class SpeakerTracker:
         self.publish = publish
         self.speakers: dict[int, SessionSpeaker] = {}
         self._lock = threading.RLock()
+        self.resolve: Callable[[str], str] = lambda name: name   # engine: heard/saved name -> attendee full name
 
     # ---- identification ---------------------------------------------------
     def identify(self, audio: np.ndarray, commit: bool) -> int | None:
@@ -178,6 +179,12 @@ class SpeakerTracker:
         name, sim = self.voicebook.match(sp.centroid)
         taken = any(o.name == name and o.status == "named" and o is not sp for o in self.speakers.values())
         if name and sim >= self.cfg.known_threshold and not taken:
+            full = self.resolve(name)
+            if full != name and self.cfg.remember_voices:
+                # Saved as "Jamie", and today's invite has "Jaymi Lopez": same person, better name.
+                log.info("Saved voice %r is attendee %r; renaming it", name, full)
+                self.voicebook.rename(name, full)
+                name = full
             log.info("%s recognized as %s (sim %.2f)", sp.label, name, sim)
             sp.name, sp.status, sp.source = name, "named", "voice"
             self.publish(sp.update_event())

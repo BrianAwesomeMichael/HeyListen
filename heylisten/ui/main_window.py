@@ -7,6 +7,7 @@ from __future__ import annotations
 import html
 import statistics
 import sys
+import threading
 
 from PySide6.QtCore import QObject, QPoint, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
@@ -104,6 +105,9 @@ class CaptionRow(QWidget):
                 tip = "Unknown voice · click to name"
         if self.caption.source == "system":
             tip += " · from meeting audio"
+        if info is not None and info.name and len(text) > 14:
+            tip = f"{info.name} · {tip}"
+            text = text.split()[0] + ("?" if info.status == "tentative" and not text.split()[0].endswith("?") else "")
         self.speaker.setText(text)
         self.speaker.setToolTip(tip)
         self.speaker.setStyleSheet(
@@ -276,11 +280,63 @@ class SuggestionCard(QFrame):
 
 # ---- main window -----------------------------------------------------------------------
 
+class AgendaItem(QLabel):
+    """An agenda line; click to strike it through as done."""
+
+    def __init__(self, text: str):
+        super().__init__(html.escape(text), objectName="AgendaItem")
+        self.raw = text
+        self.done = False
+        self.setWordWrap(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip("Click to mark done")
+
+    def mousePressEvent(self, e):
+        self.done = not self.done
+        self.setText(f"<s>{html.escape(self.raw)}</s>" if self.done else html.escape(self.raw))
+        self.setStyleSheet(f"color:{theme.TEXT_MUTED};" if self.done else "")
+
+
+class AgendaPanel(QWidget):
+    """Left column (mockup): agenda from the calendar, people, reference documents."""
+
+    def __init__(self, window: "MainWindow"):
+        super().__init__(objectName="AgendaPanel")
+        m = window.engine.meeting
+        self.setFixedWidth(280)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 16, 16, 14)
+        lay.setSpacing(10)
+        lay.addWidget(label("AGENDA · GOOGLE CALENDAR", "SectionLabel"))
+        if m.agenda:
+            for item in m.agenda:
+                lay.addWidget(AgendaItem(item))
+        else:
+            lay.addWidget(label("No agenda in the invite.", "Subtitle"))
+        lay.addSpacing(8)
+        if m.external:
+            lay.addWidget(label(f"{m.client.upper()}" if m.client not in ("Other", "Unsorted") else "GUESTS",
+                                "SectionLabel"))
+            for p in m.external[:10]:
+                w = label(p.name, "PersonName")
+                w.setToolTip(p.email)
+                lay.addWidget(w)
+        if m.internal:
+            lay.addSpacing(4)
+            lay.addWidget(label(window.config.company.name.upper(), "SectionLabel"))
+            lay.addWidget(label(", ".join(p.first_name for p in m.internal), "Subtitle", wrap=True))
+        lay.addStretch()
+        k = window.engine.knowledge
+        n = len(k.files()) if k else 0
+        lay.addWidget(label(f"{n} reference document{'s' if n != 1 else ''} for suggestions", "Subtitle", wrap=True))
+
+
 class MainWindow(QWidget):
-    def __init__(self, config: Config, engine: Engine):
+    def __init__(self, config: Config, engine: Engine, on_closed=None):
         super().__init__()
         self.config = config
         self.engine = engine
+        self.on_closed = on_closed
         self.rows: dict[int, CaptionRow] = {}
         self.latencies: list[float] = []
         self.speakers: dict[int, SpeakerUpdate] = {}
@@ -310,6 +366,9 @@ class MainWindow(QWidget):
         root.addWidget(self._build_header())
         body = QHBoxLayout()
         body.setSpacing(0)
+        if engine.meeting is not None:
+            body.addWidget(AgendaPanel(self))
+            self.resize(config.ui.width + 280, config.ui.height)
         body.addWidget(self._build_captions(), 1)
         self.terms_panel = self._build_terms()
         self.terms_panel.setVisible(config.ui.show_terms and config.terms.enabled)
@@ -335,6 +394,12 @@ class MainWindow(QWidget):
         self.title = label(self.engine.notes_title or "Live captions", "Title")
         titles.addWidget(self.title)
         self.subtitle = label("", "Subtitle")
+        m = self.engine.meeting
+        if m is not None:
+            bits = [f"From Google Calendar · {m.when()}", f"{len(m.attendees)} attendees"]
+            if m.client not in ("Unsorted", "Other"):
+                bits.append(m.client)
+            self.subtitle.setText(" · ".join(bits))
         titles.addWidget(self.subtitle)
         titles.addStretch()
         lay.addLayout(titles)
@@ -692,8 +757,10 @@ class MainWindow(QWidget):
 
     def closeEvent(self, e):
         self.unregister_hotkey()
-        self.engine.stop()
+        threading.Thread(target=self.engine.stop, name="engine-stop", daemon=False).start()
         super().closeEvent(e)
+        if self.on_closed is not None:
+            self.on_closed()
 
 
 def run_gui(config: Config, engine: Engine) -> int:

@@ -55,7 +55,7 @@ class SpeakersConfig:
 @dataclass
 class NotesConfig:
     enabled: bool = True
-    folder: str = ""        # empty = Documents\Meeting Notes
+    folder: str = ""        # empty = Dropbox\Meeting Notes (or Documents\Meeting Notes without Dropbox)
     title: str = ""         # empty = "Meeting HH-MM"
 
 
@@ -96,8 +96,43 @@ class UiConfig:
 
 
 @dataclass
+class CompanyConfig:
+    name: str = "GoMeditech"
+    domains: list[str] = field(default_factory=lambda: ["gomeditech.com"])   # "us": never a client
+
+
+@dataclass
+class ClientConfig:
+    name: str = ""
+    domains: list[str] = field(default_factory=list)
+    folder: str = ""            # empty = the name
+
+
+@dataclass
+class CalendarConfig:
+    ics_url: str = ""           # Google Calendar "Secret address in iCal format" (put it in config.local.toml)
+    google_credentials: str = ""  # path to a Google OAuth client JSON (Desktop app), instead of ics_url
+    calendar_id: str = "primary"
+    remind_minutes: list[int] = field(default_factory=lambda: [10, 5, 1])
+    poll_minutes: float = 5.0
+    auto_listen: bool = False   # start listening by itself when a meeting starts
+    lookahead_hours: float = 18.0
+
+
+@dataclass
+class KnowledgeConfig:
+    enabled: bool = True
+    folder_name: str = "_Reference"   # inside the notes folder (all clients) and each client's folder
+    max_chars: int = 3000             # most reference text sent with one suggestion
+
+
+@dataclass
 class Config:
     data_dir: str = ""   # empty = the per-user app data folder (outside Dropbox/OneDrive)
+    company: CompanyConfig = field(default_factory=CompanyConfig)
+    clients: list[ClientConfig] = field(default_factory=list)
+    calendar: CalendarConfig = field(default_factory=CalendarConfig)
+    knowledge: KnowledgeConfig = field(default_factory=KnowledgeConfig)
     audio: AudioConfig = field(default_factory=AudioConfig)
     stt: SttConfig = field(default_factory=SttConfig)
     segmenter: SegmenterConfig = field(default_factory=SegmenterConfig)
@@ -110,9 +145,10 @@ class Config:
 
     @property
     def notes_path(self) -> Path:
+        """Root notes folder; each client gets a subfolder. Default: Dropbox if installed."""
         if self.notes.folder:
             return Path(os.path.expandvars(os.path.expanduser(self.notes.folder)))
-        return documents_folder() / "Meeting Notes"
+        return (dropbox_folder() or documents_folder()) / "Meeting Notes"
 
     @property
     def data_path(self) -> Path:
@@ -124,6 +160,25 @@ class Config:
         if sys.platform == "darwin":
             return Path.home() / "Library" / "Application Support" / "HeyListen"
         return Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")) / "heylisten"
+
+
+def dropbox_folder() -> Path | None:
+    """The Dropbox folder, from Dropbox's own info.json (personal, else business)."""
+    import json
+
+    candidates = [Path(os.environ.get("LOCALAPPDATA", "")) / "Dropbox" / "info.json",
+                  Path(os.environ.get("APPDATA", "")) / "Dropbox" / "info.json",
+                  Path.home() / ".dropbox" / "info.json"]
+    for info in candidates:
+        try:
+            data = json.loads(info.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for kind in ("personal", "business"):
+            path = data.get(kind, {}).get("path")
+            if path and Path(path).exists():
+                return Path(path)
+    return None
 
 
 def documents_folder() -> Path:
@@ -166,6 +221,10 @@ def load_config(path: Path | None = None) -> Config:
         for section, values in data.items():
             if section == "data_dir":
                 cfg.data_dir = values
+                continue
+            if section == "clients":   # [[clients]] tables
+                cfg.clients = [ClientConfig(**{k: v for k, v in c.items() if k in ("name", "domains", "folder")})
+                               for c in values if c.get("name")]
                 continue
             target = getattr(cfg, section, None)
             if target is None or not isinstance(values, dict):

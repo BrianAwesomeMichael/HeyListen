@@ -1,4 +1,10 @@
-"""Entry point: `python -m heylisten [--console] [--sources mic,system] [--file x.wav] [--list-devices]`."""
+"""Entry point.
+
+    python -m heylisten              run in the background (tray): calendar reminders, start listening from there
+    python -m heylisten --listen     open the captions window and listen now
+    python -m heylisten --console    captions in the terminal
+    python -m heylisten --calendar   show the meetings HeyListen sees
+"""
 
 from __future__ import annotations
 
@@ -15,7 +21,13 @@ from .config import load_config
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="heylisten", description="Live meeting captions, on this PC only.")
     p.add_argument("--config", type=Path, help="path to config.toml")
+    p.add_argument("--listen", action="store_true", help="open the captions window and listen now (no tray)")
     p.add_argument("--console", action="store_true", help="print captions in the terminal instead of a window")
+    p.add_argument("--calendar", action="store_true", help="list the meetings HeyListen sees, with clients, and exit")
+    p.add_argument("--ics", help="use this iCal file or URL as the calendar (overrides config)")
+    p.add_argument("--connect-google", action="store_true", help="sign in to Google Calendar (OAuth) and exit")
+    p.add_argument("--install-startup", action="store_true", help="start HeyListen in the tray when Windows starts")
+    p.add_argument("--uninstall-startup", action="store_true", help="stop starting HeyListen with Windows")
     p.add_argument("--sources", help="audio to listen to: mic, system, or mic,system (default from config)")
     p.add_argument("--file", help="replay a 16-bit WAV as if it were the mic (testing)")
     p.add_argument("--system-file", help="replay a 16-bit WAV as if it were meeting audio (testing)")
@@ -33,7 +45,8 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
 
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
-                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+                        handlers=[logging.StreamHandler()] if sys.stderr else [])
     if not args.verbose:
         for noisy in ("httpx", "httpx2", "huggingface_hub", "faster_whisper", "anthropic"):
             logging.getLogger(noisy).setLevel(logging.WARNING)
@@ -46,6 +59,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     cfg = load_config(args.config)
+    try:   # always keep a small log file (the tray app has no console)
+        from logging.handlers import RotatingFileHandler
+        cfg.data_path.mkdir(parents=True, exist_ok=True)
+        fh = RotatingFileHandler(cfg.data_path / "heylisten.log", maxBytes=1_000_000, backupCount=2, encoding="utf-8")
+        fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        logging.getLogger().addHandler(fh)
+    except OSError:
+        pass
     if args.model:
         cfg.stt.model = args.model
     if args.device:
@@ -58,11 +79,34 @@ def main(argv: list[str] | None = None) -> int:
         cfg.notes.enabled = False
     if args.sources:
         cfg.audio.sources = [s.strip() for s in args.sources.split(",") if s.strip()]
+    if args.ics:
+        cfg.calendar.ics_url, cfg.calendar.google_credentials = args.ics, ""
+
+    if args.install_startup or args.uninstall_startup:
+        from .startup import install, uninstall
+        print(install() if args.install_startup else uninstall())
+        return 0
+    if args.connect_google:
+        from .core.calendar import CalendarService, GoogleCalendar
+        svc = CalendarService(cfg)
+        if not isinstance(svc.source, GoogleCalendar):
+            print("Set [calendar] google_credentials in config.local.toml first (path to the OAuth client JSON).")
+            return 1
+        svc.source.connect()
+        print("Connected. Upcoming:", *[f"  {m.start:%a %H:%M} {m.title}" for m in svc.refresh()], sep="\n")
+        return 0
+    if args.calendar:
+        return print_calendar(cfg)
 
     from .core.audio import FileSource
     from .core.engine import Engine, build_sources
 
-    if args.file or args.system_file:
+    test_audio = bool(args.file or args.system_file)
+    if not (args.listen or args.console or test_audio):
+        from .ui.tray import run_tray
+        return run_tray(cfg)
+
+    if test_audio:
         sources = []
         if args.file:
             sources.append(FileSource(args.file, name="mic"))
@@ -70,12 +114,42 @@ def main(argv: list[str] | None = None) -> int:
             sources.append(FileSource(args.system_file, name="system"))
     else:
         sources = build_sources(cfg)
-    engine = Engine(cfg, sources, notes_title=args.title or "")
+    meeting = None
+    if cfg.calendar.ics_url or cfg.calendar.google_credentials:
+        from .core.calendar import CalendarService
+        svc = CalendarService(cfg)
+        svc.refresh()
+        meeting = svc.current_or_next()
+        if meeting:
+            print(f"Meeting: {meeting.title} ({meeting.client}, {meeting.when()})")
+    engine = Engine(cfg, sources, notes_title=args.title or "", meeting=meeting)
 
     if args.console:
         return run_console(engine, sources, args.suggest_after, args.duration)
     from .ui.main_window import run_gui
     return run_gui(cfg, engine)
+
+
+def print_calendar(cfg) -> int:
+    from .core.calendar import CalendarService
+
+    svc = CalendarService(cfg)
+    if not svc.configured:
+        print("No calendar set up. Add [calendar] ics_url (or google_credentials) to config.local.toml.")
+        return 1
+    meetings = svc.refresh()
+    print(svc.status)
+    for m in meetings:
+        print(f"\n{m.start:%a %d %b %H:%M}-{m.end:%H:%M}  {m.title}   [client: {m.client}]")
+        for p in m.external:
+            print(f"    {p.name} <{p.email}>")
+        if m.internal:
+            print(f"    us: {', '.join(p.name for p in m.internal)}")
+        for a in m.agenda:
+            print(f"    - {a}")
+        if m.join_url:
+            print(f"    join: {m.join_url}")
+    return 0
 
 
 def run_console(engine, sources, suggest_after: float | None = None, duration: float | None = None) -> int:
