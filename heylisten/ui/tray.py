@@ -20,6 +20,7 @@ from ..config import Config, load_config
 from ..core.calendar import CalendarService, reminder_due
 from ..core.archive import JobArchive
 from ..core.clickup import JobCatalog, send_todo
+from ..core.work import Work
 from ..core.coach import CoachHistory
 from ..core.wrapup import JobBook, TodoList
 from ..core.engine import Engine, build_sources
@@ -135,6 +136,7 @@ class TrayApp(QObject):
         self.jobs = JobBook(config.data_path / "jobs.json")
         self.catalog = JobCatalog(config.clickup, config.data_path)   # jobs from ClickUp (cached)
         self.archive = JobArchive(config.data_path, config.notes_path)  # closed jobs' notes
+        self.work = Work(config.data_path)                               # your ClickUp tasks and projects
         self.tasks_window = None
         self.notes_window = None
         self._syncing = False
@@ -270,16 +272,21 @@ class TrayApp(QObject):
 
     # ---- ClickUp -----------------------------------------------------------------------------
     def sync_jobs(self, force: bool = False) -> None:
-        if self._syncing or not self.catalog.connected or not (force or self.catalog.due_for_sync()):
+        if self._syncing or not self.catalog.connected or \
+                not (force or self.catalog.due_for_sync() or self.work.due_for_sync()):
             return
         self._syncing = True
 
         def work():
             try:
-                msg = self.catalog.sync()
-                if not self.catalog.error and self.config.clickup.archive_closed and self.engine is None:
-                    self.archive.root = self.config.notes_path
-                    self.archive.archive_closed(self.catalog.jobs, self.todos)
+                msg = ""
+                if force or self.catalog.due_for_sync() or not self.catalog.jobs:
+                    msg = self.catalog.sync()
+                    if not self.catalog.error and self.config.clickup.archive_closed and self.engine is None:
+                        self.archive.root = self.config.notes_path
+                        self.archive.archive_closed(self.catalog.jobs, self.todos)
+                if not self.catalog.error and (force or self.work.due_for_sync()):
+                    msg = (msg + "; " if msg else "") + self.work.sync(self.catalog)
             except Exception:
                 log.exception("ClickUp sync / archive failed")
                 msg = "ClickUp sync failed (details in the log)"
