@@ -38,10 +38,17 @@ class FakeClient(ClickUpClient):
             return {"user": {"id": 42, "username": "Alex Kim", "email": "b@example.com"}}
         if path == "/team":
             return {"teams": [{"id": "777", "members": [{"user": {"id": 43, "username": "Jordan Lee"}}]}]}
+        if path == "/list/555777/task":      # my personal list: a client and job I made myself
+            return {"tasks": [{"id": "mine-client", "name": "Globex Health", "parent": None},
+                              {"id": "mine-job", "name": "GLX201 - Valve Updates", "parent": "mine-client"}],
+                    "last_page": True}
         raise AssertionError(path)
 
     def post(self, path, body):
         self.posted.append((path, body))
+        if path == "/list/555777/task" and body["name"] in ("Acme Medical", "ACM101 - Lobby Video Wall - Phase 2"):
+            self.made = getattr(self, "made", 0) + 1
+            return {"id": f"new{self.made}", "url": ""}
         return {"id": "abc", "url": "https://app.clickup.com/t/abc"}
 
 
@@ -84,16 +91,33 @@ def test_send_todo_assigns_me_with_due_date(tmp_path, monkeypatch):
     cat, fake = make_catalog(tmp_path, monkeypatch)
     t = Todo(1, "Add a self-collision scale to the particle tool", "Me", True, meeting="Meeting 11-31",
              job="ACM101 Phase 2", due="2026-12-07")
-    ok, msg, tid, url = clickup.send_todo(cat, t)
-    assert ok and tid == "abc"
-    path, body = fake.posted[-1]
-    assert path == "/list/1001/task"
+    ok, msg, *_ = clickup.send_todo(cat, t)
+    assert not ok and "personal" in msg                  # never into the job's list
+    cat.cfg.my_list = "https://app.clickup.com/9011/v/li/555777/123"
+    cache = {}
+    ok, msg, tid, url = clickup.send_todo(cat, t, cache)
+    assert ok and tid == "abc" and "personal" in msg
+    made = [(p, b["name"], b.get("parent", "")) for p, b in fake.posted]
+    # Client ▸ job ▸ to-do, all in my personal list.
+    assert made[-3:] == [("/list/555777/task", "Acme Medical", ""),
+                         ("/list/555777/task", "ACM101 - Lobby Video Wall - Phase 2", "new1"),
+                         ("/list/555777/task", "Add a self-collision scale to the particle tool", "new2")]
+    body = fake.posted[-1][1]
+    assert "Job: ACM101 - Lobby Video Wall - Phase 2" in body["description"]
     assert body["assignees"] == [42] and body["due_date"] > 0
+    n = len(fake.posted)
+    clickup.send_todo(cat, Todo(4, "Second one", "Me", True, job="ACM101"), cache)
+    assert len(fake.posted) == n + 1 and fake.posted[-1][1]["parent"] == "new2"   # same client and job reused
+    # A job I already made by hand (my own name for it) is used, matched by its code.
+    clickup.send_todo(cat, Todo(5, "Fix the logo", "Me", True, job="GLX201"), {})
+    assert fake.posted[-1][1] == {**fake.posted[-1][1], "parent": "mine-job"}
+    ok, *_ = clickup.send_todo(cat, Todo(3, "Personal errand", "Me", True, job=""), {})
+    assert ok and "parent" not in fake.posted[-1][1]                  # no job, no client: top level
     t2 = Todo(2, "Send the cache files", "Jordan Lee", False, job="ACM101")
     clickup.send_todo(cat, t2)
+    assert fake.posted[-1][0] == "/list/1001/task"       # someone else's: the job's list
     assert fake.posted[-1][1]["assignees"] == [43]
-    ok, msg, *_ = clickup.send_todo(cat, Todo(3, "x", "Me", True, job=""))
-    assert not ok and "job" in msg
+    assert clickup.list_id("901234567") == "901234567" and clickup.list_id("nope") == ""
 
 
 def test_due_dates():

@@ -146,9 +146,22 @@ class ClickUpClient:
         return []
 
     # ---- writing ------------------------------------------------------------------------
+    def list_tasks(self, list_id: str) -> list[dict]:
+        """Open tasks in a list, subtasks included (each has "parent": its parent's id or None)."""
+        out, page = [], 0
+        while page < 20:
+            r = self.get(f"/list/{list_id}/task", subtasks="true", page=page)
+            out += r.get("tasks", [])
+            if r.get("last_page", True) or not r.get("tasks"):
+                break
+            page += 1
+        return out
+
     def create_task(self, list_id: str, name: str, description: str = "", due: str = "",
-                    assignees: list[int] | None = None) -> dict:
+                    assignees: list[int] | None = None, parent: str = "") -> dict:
         body: dict = {"name": name[:250], "description": description}
+        if parent:
+            body["parent"] = parent
         if due:
             d = datetime.strptime(due, "%Y-%m-%d").replace(hour=17)
             body["due_date"] = int(d.timestamp() * 1000)
@@ -319,14 +332,59 @@ class JobCatalog:
         return best if score >= 1.5 else None     # two words of the job's name, or one plus the same client
 
 
-def send_todo(catalog: JobCatalog, todo) -> tuple[bool, str, str, str]:
-    """Create a ClickUp task for a to-do in its job's list. Blocking.
+def list_id(text: str) -> str:
+    """A ClickUp list from its id or a link to it (…/v/li/901234567 or …/li/901234567)."""
+    t = (text or "").strip()
+    m = re.search(r"/(?:v/)?li/(\d+)", t) or re.fullmatch(r"(\d{6,})", t)
+    return m.group(1) if m else ""
+
+
+def personal_parent(c: ClickUpClient, list_id: str, client: str, job: "Job | None",
+                    cache: dict | None = None) -> str:
+    """In your personal list, the task to put a to-do under: client ▸ job, made if missing.
+    Your own tasks are reused: a job task matches by its code (INS002 - Embrace Updates is INS002)."""
+    cache = cache if cache is not None else {}
+    if "tasks" not in cache:
+        cache["tasks"] = c.list_tasks(list_id)
+    tasks = cache["tasks"]
+    parent = ""
+    if client:
+        top = next((t for t in tasks if not t.get("parent") and t.get("name", "").strip().lower() == client.lower()), None)
+        if top is None:
+            top = c.create_task(list_id, client, "Added by HeyListen.")
+            top.setdefault("parent", None)
+            top.setdefault("name", client)
+            tasks.append(top)
+        parent = str(top["id"])
+    if job is not None:
+        def same_job(t):
+            n = t.get("name", "")
+            return (job.code and code_in(n) == job.code) or n.strip().lower() == job.name.lower()
+        under = [t for t in tasks if str(t.get("parent") or "") == parent] if parent else \
+            [t for t in tasks if not t.get("parent")]
+        jt = next((t for t in under if same_job(t)), None)
+        if jt is None:
+            jt = c.create_task(list_id, job.name, f"Job: {job.url}\nAdded by HeyListen." if job.url else
+                               "Added by HeyListen.", parent=parent)
+            jt["parent"] = parent or None
+            jt.setdefault("name", job.name)
+            tasks.append(jt)
+        parent = str(jt["id"])
+    return parent
+
+
+def send_todo(catalog: JobCatalog, todo, cache: dict | None = None) -> tuple[bool, str, str, str]:
+    """Create a ClickUp task for a to-do. Yours go to your personal list, under client ▸ job
+    (subtasks); someone else's go to the job's list. Blocking.
     Returns (ok, message, task id, task url)."""
     job = None
     if todo.job_id:
         job = next((j for j in catalog.jobs if j.id == todo.job_id), None) or Job(todo.job_id, "", todo.job, "")
     job = job or catalog.find(todo.job)
-    if job is None:
+    personal = list_id(getattr(catalog.cfg, "my_list", "")) if todo.mine else ""
+    if todo.mine and not personal:
+        return False, "Set your personal ClickUp list first (Settings > ClickUp).", "", ""
+    if not personal and job is None:
         return False, "Pick a ClickUp job for this to-do first.", "", ""
     try:
         c = catalog.client()
@@ -341,13 +399,23 @@ def send_todo(catalog: JobCatalog, todo) -> tuple[bool, str, str, str]:
             if len(hits) == 1:
                 assignees = [int(hits[0]["id"])]
         desc = f"From the meeting \"{todo.meeting}\"" + (f" on {todo.created[:10]}" if todo.created else "") + \
-            ("." if not todo.due_said else ". Deadline said in the meeting.") + "\nAdded by HeyListen."
-        task = c.create_task(job.id, todo.text, desc, todo.due, assignees)
+            ("." if not todo.due_said else ". Deadline said in the meeting.")
+        if job is not None:
+            desc += f"\nJob: {job.name}" + (f" ({job.url})" if job.url else "")
+        desc += "\nAdded by HeyListen."
+        parent = ""
+        if personal:     # your list, organised like the projects: client ▸ job ▸ to-do
+            client = (job.client if job is not None and job.client else todo.client) or ""
+            if client in ("Internal", "Unsorted", "Other"):
+                client = ""
+            parent = personal_parent(c, personal, client, job, cache)
+        task = c.create_task(personal or job.id, todo.text, desc, todo.due, assignees, parent=parent)
     except Exception as exc:
         if not isinstance(exc, (ClickUpError, urllib.error.URLError)):
             log.exception("Could not create ClickUp task")
         return False, friendly(exc), "", ""
-    return True, f"Added to ClickUp: {job.name}", str(task.get("id", "")), task.get("url", "")
+    where = "your personal list" if personal else job.name
+    return True, f"Added to ClickUp: {where}", str(task.get("id", "")), task.get("url", "")
 
 
 def due_group(due: str, today: date) -> str:

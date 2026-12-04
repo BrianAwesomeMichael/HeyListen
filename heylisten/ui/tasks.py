@@ -259,8 +259,9 @@ class TaskList(QWidget):
         cat = self.tray.catalog
 
         def work():
+            cache: dict = {}           # one look at your personal list per batch
             for t in todos:
-                ok, msg, tid, url = send_todo(cat, t)
+                ok, msg, tid, url = send_todo(cat, t, cache)
                 self._sent.done.emit(t.id, ok, msg, tid, url)
 
         threading.Thread(target=work, name="clickup-send", daemon=True).start()
@@ -352,9 +353,8 @@ class TasksWindow(QWidget):
 
     def _send_all(self) -> None:
         pending = [t for t in self.tray.todos.open_mine() if not t.clickup_id]
-        no_job = [t for t in pending if not (t.job_id or self.tray.catalog.find(t.job))]
-        ready = [t for t in pending if t not in no_job]
-        if ready:
-            self.list.send(ready)
-        if no_job:
-            self.list.status.setText(f"{len(no_job)} task(s) have no ClickUp job yet: ⋯ > Choose the job.")
+        if not self.tray.config.clickup.my_list:
+            self.list.status.setText("Set your personal ClickUp list first: Settings > ClickUp > My tasks go to.")
+            return
+        if pending:
+            self.list.send(pending)        # your personal list; the job's code goes in the name

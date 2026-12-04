@@ -360,8 +360,9 @@ class TrayApp(QObject):
             return
 
         def work():
+            cache: dict = {}           # one look at your personal list per batch
             for t in todos:
-                ok, msg, tid, url = send_todo(self.catalog, t)
+                ok, msg, tid, url = send_todo(self.catalog, t, cache)
                 self.todo_sent.emit(t.id, ok, msg, tid, url)
 
         threading.Thread(target=work, name="clickup-send", daemon=True).start()

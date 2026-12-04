@@ -198,7 +198,7 @@ class WrapUpWindow(QWidget):
         self.add_todo = QLineEdit(placeholderText="Add a to-do for yourself and press Enter…")
         self.add_todo.returnPressed.connect(self._add_todo)
         l2.addWidget(self.add_todo)
-        self.to_clickup = QCheckBox("Add my to-dos to ClickUp (in the job's list, assigned to me)")
+        self.to_clickup = QCheckBox("Add my to-dos to my personal ClickUp list (under client ▸ job)")
         self.to_clickup.setChecked(self.cfg.clickup.add_my_todos)
         self.to_clickup.setVisible(self.catalog.connected)
         l2.addWidget(self.to_clickup)
@@ -440,7 +440,7 @@ class WrapUpWindow(QWidget):
             verdict = r.verdict.currentData()
             if verdict and fb is not None:
                 fb.add(r.s["text"], verdict, better=r.better.text().strip(), meeting=title, heard=r.s.get("heard"))
-        if self.catalog.connected and self.to_clickup.isChecked() and job is not None:
+        if self.catalog.connected and self.to_clickup.isChecked():
             self.tray.send_todos([t for t in todos if t.mine])
         self.tray.after_wrapup()
         self.close()

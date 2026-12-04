@@ -244,6 +244,13 @@ class SettingsDialog(QDialog):
         lay.addLayout(row)
         self._update_clickup()
 
+        form = QFormLayout()
+        self.cu_list = QLineEdit(config.clickup.my_list, placeholderText="Paste the link to your personal list")
+        self.cu_list.setToolTip("In ClickUp open My Tasks > Personal List and copy the address from the browser. "
+                                "Your to-dos go there under client ▸ job, like your projects.")
+        form.addRow("My tasks go to", self.cu_list)
+        lay.addLayout(form)
+
         lay.addWidget(_section("TO-DOS"))
         form = QFormLayout()
         self.due_days = QSpinBox()
@@ -253,7 +260,7 @@ class SettingsDialog(QDialog):
         form.addRow("Due by default", self.due_days)
         lay.addLayout(form)
         lay.addWidget(_help("Used when nobody said a deadline. When someone does (\"by Friday\"), that date is used."))
-        self.cu_add = QCheckBox("After a meeting, add my to-dos to ClickUp (in the job's list)")
+        self.cu_add = QCheckBox("After a meeting, add my to-dos to my personal ClickUp list")
         self.cu_add.setChecked(config.clickup.add_my_todos)
         lay.addWidget(self.cu_add)
 
@@ -442,7 +449,7 @@ class SettingsDialog(QDialog):
             "notes": {"folder": notes_value},
             "speakers": {"mic_is_me": "auto" if self.headset.isChecked() else "never"},
             "todos": {"default_days": self.due_days.value()},
-            "clickup": {"add_my_todos": self.cu_add.isChecked()},
+            "clickup": {"add_my_todos": self.cu_add.isChecked(), "my_list": self.cu_list.text().strip()},
             "ui": {"hide_setup": not self.show_setup.isChecked()},
         }
         if self.config.cloud.api_key and get_key():
