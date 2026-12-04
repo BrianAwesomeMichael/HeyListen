@@ -52,7 +52,7 @@ class SpeakersConfig:
     call_match_threshold: float = 0.7   # call audio (compressed, one channel) makes voices sound more alike
     known_threshold: float = 0.6
     min_new_speaker_s: float = 1.2
-    mic_is_me: str = "auto"            # auto: on a call, the mic is you | always | never
+    mic_is_me: str = "never"           # never: tell mic voices apart (conference room) | auto: on a call the mic is you | always
 
 
 @dataclass

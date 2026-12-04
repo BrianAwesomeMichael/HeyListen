@@ -220,7 +220,7 @@ class Engine:
 
     def known_names(self) -> list[str]:
         """Names to offer when naming a voice: today's attendees first, then known voices, then everyone else."""
-        names = []
+        names = [self.config.suggestions.my_name] if self.config.suggestions.my_name else []
         if self.meeting:
             names += [p.name for p in self.meeting.external] + [p.name for p in self.meeting.internal]
         if self.speakers is not None:

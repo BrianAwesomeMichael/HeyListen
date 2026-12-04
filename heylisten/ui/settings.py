@@ -177,7 +177,13 @@ class SettingsDialog(QDialog):
         self.my_name = QLineEdit(config.suggestions.my_name, placeholderText="e.g. Brian")
         form.addRow("Your name, as people say it", self.my_name)
         lay.addLayout(form)
-        lay.addWidget(_help("Used to tell when a question is aimed at you, and which voice is you in reviews."))
+        lay.addWidget(_help("Used to tell when a question is aimed at you, and which voice is you in reviews. "
+                            "Click your own name on a caption once and HeyListen knows your voice from then on."))
+        self.headset = QCheckBox("I use a headset on calls: everything on my mic is me")
+        self.headset.setToolTip("Leave off for conference rooms or if anyone else might talk near your mic: "
+                                "then voices on the mic are told apart, like voices on the call.")
+        self.headset.setChecked(config.speakers.mic_is_me in ("auto", "always"))
+        lay.addWidget(self.headset)
 
         lay.addWidget(_section("CLAUDE (SUGGESTED REPLIES AND PERFORMANCE REVIEWS)"))
         row = QHBoxLayout()
@@ -199,6 +205,14 @@ class SettingsDialog(QDialog):
                                        if config.coach.after_meeting in dict(COACH_MODES) else 0))
         form.addRow("Rate my performance after meetings", self.coach)
         lay.addLayout(form)
+        row = QHBoxLayout()
+        self.history_label = _help("")
+        row.addWidget(self.history_label, 1)
+        self.clear_history = QPushButton("Clear review history…")
+        self.clear_history.clicked.connect(self._clear_history)
+        row.addWidget(self.clear_history)
+        lay.addLayout(row)
+        self._update_history()
 
         lay.addWidget(_section("NOTES"))
         row = QHBoxLayout()
@@ -234,6 +248,34 @@ class SettingsDialog(QDialog):
         if focus == "claude" and not Claude(config.cloud).available()[0]:
             from PySide6.QtCore import QTimer
             QTimer.singleShot(0, self._sign_in)
+
+    # ---- review history -------------------------------------------------------------------
+    def _history(self):
+        from ..core.coach import CoachHistory
+        return CoachHistory(self.config.data_path / "coaching.json")
+
+    def _update_history(self) -> None:
+        n = len(self._history().reviews)
+        self.history_label.setText(f"{n} saved review{'s' if n != 1 else ''} (scores, trend and goals)" if n
+                                   else "No saved reviews.")
+        self.clear_history.setEnabled(n > 0)
+
+    def _clear_history(self) -> None:
+        from PySide6.QtWidgets import QMessageBox
+
+        box = QMessageBox(QMessageBox.Warning, "Clear review history?",
+                          "Your scores, trend and goals start over. A backup copy is kept in the data folder.",
+                          QMessageBox.Cancel, self)
+        box.setStyleSheet(theme.STYLESHEET)
+        yes = box.addButton("Clear", QMessageBox.DestructiveRole)
+        box.exec()
+        if box.clickedButton() is yes:
+            self._history().clear()
+            self._update_history()
+            parent = self.parent()
+            tray = getattr(parent, "tray", None)
+            if tray is not None:
+                tray.history.reviews.clear()
 
     # ---- Claude ------------------------------------------------------------------------
     def _update_claude(self) -> None:
@@ -304,6 +346,7 @@ class SettingsDialog(QDialog):
             "suggestions": {"my_name": self.my_name.text().strip()},
             "coach": {"after_meeting": self.coach.currentData()},
             "notes": {"folder": notes_value},
+            "speakers": {"mic_is_me": "auto" if self.headset.isChecked() else "never"},
         }
         if self.config.cloud.api_key and get_key():
             updates["cloud"] = {"api_key": ""}   # moved to the password store: take it out of the file

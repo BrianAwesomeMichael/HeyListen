@@ -261,6 +261,16 @@ class CoachHistory:
         except OSError:
             log.exception("Could not save %s", self.path)
 
+    def clear(self) -> None:
+        """Start over (keeps a dated backup next to the file)."""
+        if self.path.exists():
+            backup = self.path.with_name(f"coaching.backup-{datetime.now():%Y-%m-%d-%H%M}.json")
+            try:
+                self.path.replace(backup)
+            except OSError:
+                log.exception("Could not back up %s", self.path)
+        self.reviews = []
+
     def remove(self, review: Review) -> None:
         if review in self.reviews:
             self.reviews.remove(review)

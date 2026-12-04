@@ -183,6 +183,12 @@ class ReviewWindow(QWidget):
         self.panel = ReviewPanel(tray, engine, review, auto)
         lay.addWidget(self.panel, 1)
         buttons = QHBoxLayout()
+        if review is not None and tray is not None:
+            delete = QPushButton("Delete this review", objectName="EndButton")
+            delete.setToolTip("Remove it from your scores, trend and goals")
+            delete.clicked.connect(lambda: (tray.history.remove(review), tray.home and tray.home.refresh(),
+                                            self.close()))
+            buttons.addWidget(delete)
         buttons.addStretch()
         copy = QPushButton("Copy")
         copy.clicked.connect(lambda: QApplication.clipboard().setText(self.panel.body.toPlainText()))

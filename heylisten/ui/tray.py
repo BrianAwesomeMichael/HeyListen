@@ -453,7 +453,9 @@ class TrayApp(QObject):
         dlg = SettingsDialog(self.config, self.config_path, parent, focus=focus)
         dlg.raise_()
         dlg.activateWindow()
-        if dlg.exec():
+        saved = dlg.exec()
+        self.history = CoachHistory(self.config.data_path / "coaching.json")   # it may have been cleared
+        if saved:
             self.reload_config()
             self.tray.showMessage("Settings saved", self.calendar.status if self.calendar.configured
                                   else "Calendar not connected", QSystemTrayIcon.Information, 4000)
