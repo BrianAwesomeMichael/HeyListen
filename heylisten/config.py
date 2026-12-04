@@ -124,6 +124,7 @@ class ClickUpConfig:
     space: str = "PROJECTS"           # where the jobs are: client folders holding one list per job ("ACM101 - ...")
     sync_minutes: float = 60.0        # refresh the job list this often
     add_my_todos: bool = True         # after a meeting, add your to-dos as tasks in the job's list
+    archive_closed: bool = True       # a job closed in ClickUp: move its notes to Meeting Notes/_Archive (never deleted)
 
 
 @dataclass

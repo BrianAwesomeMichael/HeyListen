@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from ..config import Config, load_config
 from ..core.calendar import CalendarService, reminder_due
+from ..core.archive import JobArchive
 from ..core.clickup import JobCatalog, send_todo
 from ..core.coach import CoachHistory
 from ..core.wrapup import JobBook, TodoList
@@ -133,9 +134,11 @@ class TrayApp(QObject):
         self.todos = TodoList(config.data_path / "todos.json")
         self.jobs = JobBook(config.data_path / "jobs.json")
         self.catalog = JobCatalog(config.clickup, config.data_path)   # jobs from ClickUp (cached)
+        self.archive = JobArchive(config.data_path, config.notes_path)  # closed jobs' notes
         self.tasks_window = None
         self.notes_window = None
         self._syncing = False
+        self._told_archived: set[str] = set()
         self.runner = WhisperRunner(config.stt)       # loaded on first use, then reused
         self.engine: Engine | None = None
         self.last_engine: Engine | None = None        # the meeting that just ended, for "Rate my last meeting"
@@ -273,6 +276,12 @@ class TrayApp(QObject):
         def work():
             try:
                 msg = self.catalog.sync()
+                if not self.catalog.error and self.config.clickup.archive_closed and self.engine is None:
+                    self.archive.root = self.config.notes_path
+                    self.archive.archive_closed(self.catalog.jobs, self.todos)
+            except Exception:
+                log.exception("ClickUp sync / archive failed")
+                msg = "ClickUp sync failed (details in the log)"
             finally:
                 self._syncing = False
             self.jobs_synced.emit(msg)
@@ -281,7 +290,66 @@ class TrayApp(QObject):
 
     def _jobs_synced(self, msg: str) -> None:
         log.info("ClickUp sync: %s", msg)
+        new = [i for i in self.archive.pending() if i.code not in self._told_archived]
+        if new:
+            self._told_archived.update(i.code for i in new)
+            names = ", ".join(i.code for i in new)
+            self.tray.showMessage("Closed jobs archived" if len(new) > 1 else f"{new[0].name} was closed",
+                                  f"{names}: notes moved to Meeting Notes\\_Archive. Open HeyListen to delete, "
+                                  "store or move them to a new job.", QSystemTrayIcon.Information, 10000)
+            self.todos_changed()
         if self.home is not None and self.home.isVisible():
+            self.home.refresh()
+
+    # ---- closed jobs ---------------------------------------------------------------------------------
+    def open_archive(self, item=None) -> None:
+        from pathlib import Path as _P
+        target = _P(item.path) if item is not None and _P(item.path).exists() else \
+            self.config.notes_path / "_Archive"
+        target.mkdir(parents=True, exist_ok=True)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(target)))
+
+    def archive_seen(self, item) -> None:
+        self.archive.seen(item.code)
+        if self.home is not None:
+            self.home.refresh()
+
+    def pick_job(self, title: str, client: str = "", exclude: str = "", parent=None):
+        """Ask which job (open ClickUp jobs, this client's first). Returns a Job or None."""
+        from ..core.clickup import Job, code_in
+        jobs = [j for j in self.catalog.for_client(client) if j.code != exclude]
+        names = [f"{j.name}   ·   {j.client}" for j in jobs]
+        if not names:
+            text, ok = QInputDialog.getText(parent, title, "Job (code and name, like ACM101 - Lobby Video Wall):")
+            names_ok = ok and text.strip()
+            if not names_ok:
+                return None
+            code = code_in(text)
+            return Job("", code, text.split(" - ", 1)[-1].strip() if code else text.strip(), client)
+        choice, ok = QInputDialog.getItem(parent, title, "Move to this job:", names, 0, True)
+        if not ok or not choice.strip():
+            return None
+        found = self.catalog.find(choice.split("   ·   ")[0])
+        if found is None:
+            code = code_in(choice)
+            found = Job("", code, choice.split(" - ", 1)[-1].strip() if code else choice.strip(), client)
+        return found
+
+    def transfer_job(self, item) -> None:
+        job = self.pick_job(f"Move {item.code} to a new job", item.client, exclude=item.code, parent=self.home)
+        if job is None:
+            return
+        try:
+            n = self.archive.transfer(item, job, self.todos)
+        except OSError as exc:
+            from ..core.errors import report
+            self.tray.showMessage("Couldn't move the notes", report(log, exc, context="Job transfer"),
+                                  QSystemTrayIcon.Warning, 8000)
+            return
+        self.tray.showMessage("Moved to the new job", f"{n} meeting(s) from {item.code} are now under {job.name}.",
+                              QSystemTrayIcon.Information, 6000)
+        self.todos_changed()
+        if self.home is not None:
             self.home.refresh()
 
     def send_todos(self, todos: list) -> None:
@@ -308,6 +376,7 @@ class TrayApp(QObject):
         self.config = load_config(self.config_path)
         self.calendar = CalendarService(self.config)
         self.catalog.cfg = self.config.clickup
+        self.archive.root = self.config.notes_path
         self.sync_jobs()
         self.poll.start(int(max(1.0, self.config.calendar.poll_minutes) * 60_000))
         self.build_menu()

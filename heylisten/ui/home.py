@@ -8,11 +8,13 @@ until it is done or closed."""
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QButtonGroup, QHBoxLayout, QLabel, QPushButton, QScrollArea, QTabWidget, QVBoxLayout, QWidget,
+    QButtonGroup, QHBoxLayout, QLabel, QPushButton, QScrollArea, QSizePolicy, QTabWidget, QVBoxLayout,
+    QWidget,
 )
 
 from .. import startup
@@ -38,6 +40,7 @@ def _clear(layout) -> None:
 def _label(text: str, name: str = "Body", wrap: bool = True) -> QLabel:
     lab = QLabel(text, objectName=name)
     lab.setWordWrap(wrap)
+    lab.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Minimum)   # never squeezed to nothing: scroll instead
     return lab
 
 
@@ -117,6 +120,8 @@ class HomeWindow(QWidget):
         # ---- left: today, then Agenda | Notes ----
         left = QVBoxLayout()
         left.setSpacing(16)
+        self.closed_card, self.closed_lay = card()
+        left.addWidget(self.closed_card)
         self.today_card, self.today_lay = card("TODAY")
         left.addWidget(self.today_card)
         main_card, main_lay = card()
@@ -223,11 +228,50 @@ class HomeWindow(QWidget):
             bits.append("listening now")
         self.subtitle.setText("  ·  ".join(bits))
         self._notes = all_notes(self.tray.config.notes_path, limit=200)
+        self._fill_closed()
         self._fill_today(meetings, now)
         self._fill_setup()
         self.refresh_tasks()
         self._fill_coach()
         self._fill_notes()
+
+    def _fill_closed(self) -> None:
+        """Jobs closed in ClickUp whose notes were just archived: what to do with them."""
+        lay = self.closed_lay
+        _clear(lay)
+        items = self.tray.archive.pending()
+        self.closed_card.setVisible(bool(items))
+        if not items:
+            return
+        lay.addWidget(QLabel("CLOSED IN CLICKUP", objectName="SectionLabel"))
+        root = self.tray.config.notes_path
+        for item in items:
+            lay.addWidget(_label(item.name, "Title"))
+            try:
+                where = "  ›  ".join((root.name,) + Path(item.path).relative_to(root).parts)
+            except ValueError:
+                where = item.path
+            bits = []
+            if item.notes:
+                bits.append(f"{item.notes} meeting{'s' if item.notes != 1 else ''} moved to {where}")
+            if item.todos:
+                bits.append(f"{item.todos} open to-do{'s' if item.todos != 1 else ''} put away")
+            lay.addWidget(_label(". ".join(bits) + ".", "Body"))
+            lay.addWidget(_label("Nothing else in HeyListen uses them now: it's OK to delete that folder or move it "
+                                 "to long-term storage. If the work carries on under another job, move them there.",
+                                 "Subtitle"))
+            row = QHBoxLayout()
+            b = QPushButton("Open the folder", objectName="SmallButton")
+            b.clicked.connect(lambda _=False, i=item: self.tray.open_archive(i))
+            row.addWidget(b)
+            b = QPushButton("Move to a new job…", objectName="SmallButton")
+            b.clicked.connect(lambda _=False, i=item: self.tray.transfer_job(i))
+            row.addWidget(b)
+            b = QPushButton("OK, got it", objectName="SmallButton")
+            b.clicked.connect(lambda _=False, i=item: self.tray.archive_seen(i))
+            row.addWidget(b)
+            row.addStretch()
+            lay.addLayout(row)
 
     def refresh_tasks(self) -> None:
         self.task_list.refresh()
@@ -285,7 +329,7 @@ class HomeWindow(QWidget):
                                  "Subtitle"))
             lay.addStretch()
             return
-        lay.addWidget(QLabel(m.title, objectName="Title", wordWrap=True))
+        lay.addWidget(_label(m.title, "Title"))
         sub = m.when() + (f"  ·  {m.client}" if m.client not in ("Unsorted", "Other") else "") + \
             (f"  ·  {m.kind}" if m.kind else "")
         lay.addWidget(_label(sub, "Subtitle"))

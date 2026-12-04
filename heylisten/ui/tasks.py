@@ -95,6 +95,8 @@ class TaskRow(QWidget):
             meta.append(f"from {t.meeting}")
         if t.clickup_id:
             meta.append("in ClickUp")
+        if t.archived:
+            meta.append("job closed")
         if meta:
             texts.addWidget(QLabel("  ·  ".join(meta), objectName="Subtitle", wordWrap=True))
         lay.addLayout(texts, 1)
@@ -145,7 +147,7 @@ class TaskList(QWidget):
     def _items(self) -> list[Todo]:
         items = list(self.tray.todos.items)
         if not self.show_done:
-            items = [t for t in items if not t.done]
+            items = [t for t in items if not t.done and not t.archived]
         if self.job_filter:
             items = [t for t in items if (t.job or t.client) == self.job_filter]
         return items
@@ -291,7 +293,7 @@ class TasksWindow(QWidget):
         self.filter = QComboBox()
         self.filter.currentIndexChanged.connect(self._filter)
         top.addWidget(self.filter)
-        self.done_box = QCheckBox("Show done")
+        self.done_box = QCheckBox("Show done and closed jobs")
         self.done_box.toggled.connect(self._show_done)
         top.addWidget(self.done_box)
         lay.addLayout(top)

@@ -149,6 +149,10 @@ class NotesView(QWidget):
         top = QHBoxLayout()
         self.where = QLabel("", objectName="Subtitle", wordWrap=True)
         top.addWidget(self.where, 1)
+        self.move_btn = QPushButton("Move to another job…", objectName="SmallButton")
+        self.move_btn.setToolTip("This meeting belongs to a different job: move its notes and screenshots there")
+        self.move_btn.clicked.connect(self._move_to_job)
+        top.addWidget(self.move_btn)
         self.folder_btn = QPushButton("Show in folder", objectName="SmallButton")
         self.folder_btn.clicked.connect(self._show_folder)
         top.addWidget(self.folder_btn)
@@ -246,6 +250,27 @@ class NotesView(QWidget):
         if url.isRelative() and self.current is not None:
             url = QUrl.fromLocalFile(str(self.current.path.parent / unquote(url.path())))
         QDesktopServices.openUrl(url)         # web links, and screen recordings / screenshots full size
+
+    def _move_to_job(self) -> None:
+        n = self.current
+        if n is None:
+            return
+        tray = self.tray
+        live = getattr(tray, "engine", None)
+        if live is not None and live.notes is not None and live.notes.path == n.path:
+            self.where.setText("This meeting is still going: move it after you end it.")
+            return
+        from ..core.clickup import code_in
+        job = tray.pick_job("Move this meeting to another job", n.client, exclude=code_in(n.job), parent=self)
+        if job is None:
+            return
+        try:
+            target = tray.archive.move_note_to_job(n.path, job, tray.todos, client=n.client)
+        except OSError as exc:
+            self.where.setText(f"Couldn't move it: {exc}")
+            return
+        tray.todos_changed()
+        self.reload(str(target))
 
     def _show_folder(self) -> None:
         target = self.current.path.parent if self.current else self.root

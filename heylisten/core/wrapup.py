@@ -62,6 +62,7 @@ class Todo:
     clickup_id: str = ""      # the ClickUp task, once sent
     clickup_url: str = ""
     notes: str = ""           # path of the meeting's notes file
+    archived: bool = False    # its job was closed in ClickUp: put away, not shown
 
 
 DUE_RE = re.compile(r"\s*\((?:due|by)[:\s]*(\d{4}-\d{2}-\d{2})\)\s*\.?\s*$", re.I)
@@ -199,11 +200,12 @@ class TodoList:
             self._save()
 
     def open_mine(self) -> list[Todo]:
-        return sorted((t for t in self.items if t.mine and not t.done), key=lambda t: (t.due or "9999", t.id))
+        return sorted((t for t in self.items if t.mine and not t.done and not t.archived),
+                      key=lambda t: (t.due or "9999", t.id))
 
     def owners(self) -> list[str]:
         """Other people with to-dos (what you're waiting on)."""
-        return list(dict.fromkeys(t.owner for t in self.items if not t.mine and t.owner))
+        return list(dict.fromkeys(t.owner for t in self.items if not t.mine and t.owner and not t.archived))
 
     def for_meeting(self, notes: str) -> list[Todo]:
         return [t for t in self.items if notes and t.notes == notes]
