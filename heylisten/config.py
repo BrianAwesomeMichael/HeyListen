@@ -101,7 +101,8 @@ class SuggestConfig:
     context_s: float = 60.0
     min_gap_s: float = 20.0          # at most one automatic suggestion per this many seconds
     early: bool = True               # pop up as soon as your name is heard, before they finish talking
-    local_model: str = ""            # optional Ollama model (e.g. "qwen2.5:3b") to decide unclear questions locally
+    local_model: str = ""            # optional Ollama model (e.g. "qwen3.5:9b") on this PC: quick first answer
+    local_first: bool = True         # with a local model: show its quick answer first, then Claude's replaces it
     local_url: str = "http://localhost:11434"
 
 

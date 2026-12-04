@@ -258,7 +258,8 @@ class SuggestionCard(QFrame):
         lay.setContentsMargins(18, 14, 18, 14)
         lay.setSpacing(10)
         top = QHBoxLayout()
-        top.addWidget(label("SUGGESTED RESPONSE · CLAUDE", "SuggestLabel"))
+        self.head = label("SUGGESTED RESPONSE · CLAUDE", "SuggestLabel")
+        top.addWidget(self.head)
         top.addStretch()
         self.reason = label("", "Subtitle")
         top.addWidget(self.reason)
@@ -293,6 +294,7 @@ class SuggestionCard(QFrame):
 
     def show_suggestion(self, s: Suggestion) -> None:
         self.reason.setText(s.reason)
+        self.head.setText("QUICK ANSWER · ON THIS PC" if s.source == "local" else "SUGGESTED RESPONSE · CLAUDE")
         ready = s.status == "ready"
         for b in (self.copy_btn, self.shorter_btn, self.question_btn):
             b.setVisible(ready or s.status in ("thinking", "listening"))

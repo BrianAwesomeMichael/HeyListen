@@ -81,6 +81,7 @@ class Suggestion:
     error: str = ""
     ask: str = ""             # what they're asking you, in a few words
     heard: str = ""           # the words that set it off (live, before they finished)
+    source: str = ""          # local (quick, on this PC) | claude
 
 
 @dataclass(frozen=True)

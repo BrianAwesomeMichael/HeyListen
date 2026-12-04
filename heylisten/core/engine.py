@@ -86,9 +86,10 @@ class Engine:
         from .feedback import SuggestionFeedback
         self.suggester.feedback = SuggestionFeedback(config.data_path / "suggestion_feedback.json")
         if config.suggestions.local_model:
-            from .local_llm import LocalJudge
-            self.suggester.local = LocalJudge(config.suggestions.local_model, config.suggestions.local_url,
+            from .local_llm import LocalModel
+            self.suggester.local = LocalModel(config.suggestions.local_model, config.suggestions.local_url,
                                               config.suggestions.my_name)
+            self.suggester.local.warm_up()      # load it onto the graphics card now, not on the first question
         self.client = meeting.client if meeting else "Unsorted"
         title = notes_title or (meeting.title if meeting else "")
         self.kind = (meeting.kind if meeting and meeting.kind else

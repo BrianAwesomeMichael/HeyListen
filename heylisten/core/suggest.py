@@ -249,10 +249,34 @@ class Suggester:
         self._early.clear()
         self.publish(Suggestion(sid, "thinking", mode=mode, reason=reason))
 
+        local = self.local if (mode == "reply" and self.cfg.local_first and self.local is not None
+                                and getattr(self.local, "usable", False)) else None
+        race = {"claude": False, "local": None}    # Claude's answer always wins; the local one only goes first
+        lock = threading.Lock()
+
+        def run_local(prompt, red):
+            t0 = time.perf_counter()
+            try:
+                raw = local.draft(SYSTEM, prompt)
+            except Exception:
+                return
+            ask, text = split_reply(red.restore(raw))
+            if not text and not ask:
+                return
+            with lock:
+                if race["claude"]:
+                    return
+                race["local"] = (ask, text)
+            log.info("Quick local answer in %.1f s (%s)", time.perf_counter() - t0, local.model)
+            self.publish(Suggestion(sid, "ready", text=text, mode=mode, ask=ask, source="local",
+                                    reason=reason + " · quick answer on this PC, Claude's is coming"))
+
         def run():
             try:
                 prompt, red = self.build_prompt(mode)
                 log.debug("Suggestion prompt:\n%s", prompt)
+                if local is not None:
+                    threading.Thread(target=run_local, args=(prompt, red), name="suggest-local", daemon=True).start()
                 t0 = time.perf_counter()
                 model = getattr(getattr(self.claude, "cfg", None), "fast_model", "") if fast else ""
                 try:
@@ -264,17 +288,27 @@ class Suggester:
                     log.warning("Fast model %s failed (%s); using the main model", model, exc)
                     raw = self.claude.complete(SYSTEM, prompt, max_tokens=2000)
                 ask, text = split_reply(red.restore(raw))
+                with lock:
+                    race["claude"] = True
                 log.info("Suggestion in %.1f s%s", time.perf_counter() - t0, f" ({model})" if model else "")
                 self._last_text = text
                 heard = [f"{l.speaker}: {l.text}" for l in self.recent_lines()[-4:]]
                 self.history.append({"id": sid, "mode": mode, "reason": reason, "text": text, "heard": heard,
                                      "at": time.strftime("%H:%M:%S")})
                 used = f" · used {', '.join(self.last_sources)}" if self.last_sources else ""
-                self.publish(Suggestion(sid, "ready", text=text, mode=mode, reason=reason + used, ask=ask))
+                self.publish(Suggestion(sid, "ready", text=text, mode=mode, reason=reason + used, ask=ask,
+                                        source="claude"))
             except Exception as exc:
                 from .errors import report
-                self.publish(Suggestion(sid, "error", mode=mode, reason=reason,
-                                        error=report(log, exc, context="Suggestion")))
+                msg = report(log, exc, context="Suggestion")
+                with lock:
+                    race["claude"] = True
+                    quick = race["local"]
+                if quick:      # keep the quick answer rather than wiping it
+                    self.publish(Suggestion(sid, "ready", text=quick[1], mode=mode, ask=quick[0], source="local",
+                                            reason=f"{reason} · quick answer on this PC (Claude: {msg})"))
+                else:
+                    self.publish(Suggestion(sid, "error", mode=mode, reason=reason, error=msg))
             finally:
                 self._busy = False
 

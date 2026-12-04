@@ -73,3 +73,51 @@ def test_hotkey_uses_the_main_model():
     s.request("reply", "Asked by you")
     wait_for(events, "ready")
     assert claude.models == [None]
+
+
+class SlowClaude(FastClaude):
+    def __init__(self, fail=False):
+        super().__init__()
+        self.fail = fail
+
+    def complete(self, *a, **kw):
+        time.sleep(0.3)
+        if self.fail:
+            raise RuntimeError("network down")
+        return super().complete(*a, **kw)
+
+
+class QuickLocal:
+    model, usable = "qwen-test", True
+
+    def draft(self, system, prompt):
+        return "ASK: The bevel on every shot\nSAY: Yes, on all of them."
+
+
+def test_quick_local_answer_then_claude_replaces_it():
+    events = []
+    s = Suggester(SuggestConfig(my_name="Alex"), SlowClaude(), events.append)
+    s.local = QuickLocal()
+    s.add_line("Jordan Lee", "Alex, bevel on every shot?", False)
+    s.request("reply", "You were asked", fast=True)
+    for _ in range(40):
+        if any(e.source == "claude" for e in events):
+            break
+        time.sleep(0.05)
+    ready = [e for e in events if e.status == "ready"]
+    assert [e.source for e in ready] == ["local", "claude"]      # quick one first, Claude's replaces it
+    assert ready[0].ask == "The bevel on every shot" and ready[0].id == ready[1].id
+
+
+def test_quick_answer_stays_if_claude_fails():
+    events = []
+    s = Suggester(SuggestConfig(my_name="Alex"), SlowClaude(fail=True), events.append)
+    s.local = QuickLocal()
+    s.add_line("Jordan Lee", "Alex, bevel on every shot?", False)
+    s.request("reply", "You were asked", fast=True)
+    for _ in range(40):
+        if not s._busy and len(events) >= 3:
+            break
+        time.sleep(0.05)
+    last = events[-1]
+    assert last.status == "ready" and last.source == "local" and "network down" in last.reason
