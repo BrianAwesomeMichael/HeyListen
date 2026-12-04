@@ -262,14 +262,14 @@ def notes_section(r: Review, counted: bool = True) -> str:
 
 
 def set_notes_section(md: Path, section: str) -> bool:
-    """Add or replace the "How I did" section in a saved notes file (before the screenshots and transcript)."""
+    """Add or replace the "How I did" section in a saved notes file (after the screenshots, before the transcript)."""
     try:
         text = md.read_text(encoding="utf-8")
     except OSError:
         return False
     text = re.sub(r"(?ms)^## How I did\s*$.*?(?=^## (?!#)|\Z)", "", text).rstrip() + "\n"
     if section:
-        m = re.search(r"(?m)^## (Screenshots|Transcript|Terms to know)\s*$", text)
+        m = re.search(r"(?m)^## (Transcript|Terms to know)\s*$", text)
         at = m.start() if m else len(text)
         text = text[:at].rstrip() + "\n\n" + section.rstrip() + "\n\n" + text[at:]
     try:

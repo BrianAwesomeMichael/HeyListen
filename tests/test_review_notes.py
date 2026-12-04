@@ -26,9 +26,17 @@ def test_live_notes_put_it_after_the_wrapup(tmp_path):
     w(Caption(id=1, text="Hello.", final=True, source="mic", start_s=1, end_s=2))
     w.extra_sections = ["## Summary\n- s\n\n## Action items\n- [ ] a"]
     w.review_md = notes_section(R)
+    w.files_dir.mkdir(parents=True)
+    shot = w.files_dir / "11-40-00.png"
+    shot.write_bytes(b"png")
+    w.add_screenshot(datetime(2026, 12, 4, 11, 40), shot)
     w.close()
     titles = [t for t, _ in split_sections(w.path.read_text(encoding="utf-8"))[1]]
-    assert titles == ["Summary", "Action items", "How I did", "Transcript"]
+    assert titles == ["Summary", "Action items", "Screenshots", "How I did", "Transcript"]
+    from heylisten.ui.notes_view import FOLDED_BY_DEFAULT, note_markdown
+    md = note_markdown(w.path, set(FOLDED_BY_DEFAULT))
+    assert "▾ Summary" in md and "▾ Screenshots" in md
+    assert "▸ How I did" in md and "▸ Transcript" in md and "What hurt you" not in md
 
 
 def test_added_to_saved_notes_and_replaced(tmp_path):

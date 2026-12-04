@@ -191,13 +191,13 @@ class NotesWriter:
                 out += ["## Agenda", ""] + [f"- {a}" for a in m.agenda] + [""]
         for section in self.extra_sections:     # summary and to-dos: what you read first
             out += [section.rstrip(), ""]
-        if self.review_md:
-            out += [self.review_md.rstrip(), ""]
         shots = sorted(self.shots)
         if shots:
             out += ["## Screenshots", "", f"_{len(shots)} taken during the meeting, copied here with the notes._", ""]
             for when, rel in shots:
                 out += [shot_markdown(when, rel), ""]
+        if self.review_md:
+            out += [self.review_md.rstrip(), ""]
         out += ["## Transcript", ""]
         prev_name, prev_end, para = None, None, []
         pending = list(shots)

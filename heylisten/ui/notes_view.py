@@ -48,8 +48,8 @@ def fit_images(browser: QTextBrowser, max_w: int, folder: Path) -> None:
         block = block.next()
 
 
-ORDER = ["Summary", "Decisions", "Action items", "How I did", "Agenda", "Screenshots", "Transcript", "Terms to know"]
-FOLDED_BY_DEFAULT = {"Terms to know"}
+ORDER = ["Summary", "Decisions", "Action items", "Agenda", "Screenshots", "How I did", "Transcript", "Terms to know"]
+FOLDED_BY_DEFAULT = {"How I did", "Transcript", "Terms to know"}
 
 
 def split_sections(text: str) -> tuple[str, list[tuple[str, str]]]:
