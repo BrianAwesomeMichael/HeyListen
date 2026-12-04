@@ -237,6 +237,46 @@ class Review:
     quick: list[str] = field(default_factory=list)
     text: str = ""                  # Claude's review (Markdown); empty if Claude was not used
     error: str = ""
+    notes: str = ""                 # the meeting's notes file (it has a "How I did" section)
+
+
+NOTES_HEADING = "## How I did"
+
+
+def notes_section(r: Review, counted: bool = True) -> str:
+    """The review as a section of the meeting's notes, so you can look back at it with the meeting."""
+    score = f"**{r.score:g}/10**" if r.score is not None else "**No score**"
+    head = f"{score}: {r.headline}" if r.headline else score
+    out = [NOTES_HEADING, "", head, ""]
+    if not counted:
+        out += ["_Informal meeting: not counted toward your scores and goals._", ""]
+    if r.text:
+        body = re.sub(r"^\s*Score:[^\n]*\n", "", r.text, count=1).strip()
+        body = re.sub(r"(?m)^(#{1,3})\s+", "#### ", body)        # its headings sit under this section
+        out += [body, ""]
+    elif r.quick:
+        out += ["#### Quick verdict (from the numbers)", ""] + [f"- {q}" for q in r.quick] + [""]
+    if r.stats:
+        out += ["#### The numbers", ""] + [f"- {s}" for s in r.stats] + [""]
+    return "\n".join(out).rstrip()
+
+
+def set_notes_section(md: Path, section: str) -> bool:
+    """Add or replace the "How I did" section in a saved notes file (before the screenshots and transcript)."""
+    try:
+        text = md.read_text(encoding="utf-8")
+    except OSError:
+        return False
+    text = re.sub(r"(?ms)^## How I did\s*$.*?(?=^## (?!#)|\Z)", "", text).rstrip() + "\n"
+    if section:
+        m = re.search(r"(?m)^## (Screenshots|Transcript|Terms to know)\s*$", text)
+        at = m.start() if m else len(text)
+        text = text[:at].rstrip() + "\n\n" + section.rstrip() + "\n\n" + text[at:]
+    try:
+        md.write_text(text, encoding="utf-8")
+        return True
+    except OSError:
+        return False
 
 
 class CoachHistory:
@@ -270,6 +310,14 @@ class CoachHistory:
             except OSError:
                 log.exception("Could not back up %s", self.path)
         self.reviews = []
+
+    def save(self) -> None:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            self.path.write_text(json.dumps([asdict(r) for r in self.reviews], indent=1, ensure_ascii=False),
+                                 encoding="utf-8")
+        except OSError:
+            log.exception("Could not save %s", self.path)
 
     def remove(self, review: Review) -> None:
         if review in self.reviews:

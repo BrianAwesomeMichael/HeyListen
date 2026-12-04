@@ -421,6 +421,10 @@ class WrapUpWindow(QWidget):
                 log.exception("Could not move the notes to %s", target)
                 n.write()
             e.client = client
+            saved = self.review.saved if self.review is not None else None
+            if saved is not None and saved.notes != str(n.path):
+                saved.notes = str(n.path)          # the notes moved to the job's folder
+                self.tray.history.save()
         todos = self.chosen_todos()
         for t in todos:
             t.meeting, t.client, t.job = title, client, job_name

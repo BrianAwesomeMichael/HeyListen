@@ -48,7 +48,7 @@ def fit_images(browser: QTextBrowser, max_w: int, folder: Path) -> None:
         block = block.next()
 
 
-ORDER = ["Summary", "Decisions", "Action items", "Agenda", "Screenshots", "Transcript", "Terms to know"]
+ORDER = ["Summary", "Decisions", "Action items", "How I did", "Agenda", "Screenshots", "Transcript", "Terms to know"]
 FOLDED_BY_DEFAULT = {"Terms to know"}
 
 

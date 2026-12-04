@@ -65,6 +65,7 @@ class NotesWriter:
         self.off_record = False                  # "Don't save this meeting": write nothing, remove what exists
         self.shots: list[tuple[datetime, str]] = []   # screenshots: (when, path relative to the notes file)
         self.extra_sections: list[str] = []      # Markdown added after the meeting (summary, to-dos)
+        self.review_md = ""                      # "How I did": your performance review
         self.kind = ""                           # meeting type: Discovery, Kickoff, ...
         self.job = ""                            # project it belongs to (later: a ClickUp task)
 
@@ -190,6 +191,8 @@ class NotesWriter:
                 out += ["## Agenda", ""] + [f"- {a}" for a in m.agenda] + [""]
         for section in self.extra_sections:     # summary and to-dos: what you read first
             out += [section.rstrip(), ""]
+        if self.review_md:
+            out += [self.review_md.rstrip(), ""]
         shots = sorted(self.shots)
         if shots:
             out += ["## Screenshots", "", f"_{len(shots)} taken during the meeting, copied here with the notes._", ""]

@@ -156,6 +156,7 @@ class ReviewPanel(QWidget):
         self.body.setMarkdown(review_markdown(r))
         self.last = r
         if self.picker is not None:
+            self._to_notes()
             self.saved = r if r in self.tray.history.reviews else None
             if self.informal.isChecked() and self.saved is not None:
                 self._informal_toggled(True)     # ticked while Claude was still reading
@@ -164,6 +165,20 @@ class ReviewPanel(QWidget):
         if self.tray is not None and getattr(self.tray, "home", None) is not None:
             self.tray.home.refresh()
 
+
+    def _to_notes(self) -> None:
+        """Keep the review with the meeting's notes ("How I did"), counted or not."""
+        from ..core.coach import notes_section
+        e, r = self.engine, self.last
+        n = e.notes if e is not None else None
+        if r is None or n is None or e.off_record:
+            return
+        n.review_md = notes_section(r, counted=self.saved is not None or r in self.tray.history.reviews)
+        n.write()
+        if r.notes != str(n.path):
+            r.notes = str(n.path)
+            if r in self.tray.history.reviews:
+                self.tray.history.save()
 
     def _show_saved(self) -> None:
         r = self.last
@@ -185,6 +200,7 @@ class ReviewPanel(QWidget):
             hist.add(r)
             self.saved = r
         self._show_saved()
+        self._to_notes()
         if getattr(self.tray, "home", None) is not None:
             self.tray.home.refresh()
 
@@ -216,6 +232,10 @@ class ReviewWindow(QWidget):
             delete.clicked.connect(lambda: (tray.history.remove(review), tray.home and tray.home.refresh(),
                                             self.close()))
             buttons.addWidget(delete)
+        if review is not None and review.notes and tray is not None:
+            notes = QPushButton("Read the meeting notes")
+            notes.clicked.connect(lambda: tray.show_notes(review.notes))
+            buttons.addWidget(notes)
         buttons.addStretch()
         copy = QPushButton("Copy")
         copy.clicked.connect(lambda: QApplication.clipboard().setText(self.panel.body.toPlainText()))
