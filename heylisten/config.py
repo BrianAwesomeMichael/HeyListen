@@ -103,6 +103,11 @@ class SuggestConfig:
     early: bool = True               # pop up as soon as your name is heard, before they finish talking
     local_model: str = ""            # optional Ollama model (e.g. "qwen3.5:9b") on this PC: quick first answer
     local_first: bool = True         # with a local model: show its quick answer first, then Claude's replaces it
+    ideas: bool = True               # "You could say": questions, points and small talk while others talk
+    ideas_cloud: bool = False        # without a local model, use Claude for ideas (redacted); off = local only
+    quiet_s: float = 90.0            # you've been quiet this long: suggest a way in
+    ideas_every_s: float = 120.0     # at most one automatic idea this often
+    small_talk_minutes: float = 5.0  # small talk ideas in the first minutes of a meeting
     local_url: str = "http://127.0.0.1:11434"
 
 

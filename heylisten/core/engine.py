@@ -90,6 +90,17 @@ class Engine:
             self.suggester.local = LocalModel(config.suggestions.local_model, config.suggestions.local_url,
                                               config.suggestions.my_name)
             self.suggester.local.warm_up()      # load it onto the graphics card now, not on the first question
+            if not config.terms.ollama_model:   # term definitions: the local model first, Claude if it can't
+                import dataclasses as _dc
+                config = _dc.replace(config, terms=_dc.replace(config.terms, ollama_model=config.suggestions.local_model,
+                                                                ollama_url=config.suggestions.local_url))
+                self.config = config
+        from .ideas import IdeaCoach
+        me_name = config.suggestions.my_name
+        self.ideas = IdeaCoach(config.suggestions, self._publish, self.suggester.local, self.claude,
+                               config.company.name,
+                               redact=lambda t: self.redactor.redact(t, self.suggester.names, me=me_name).text)
+        self.ideas.meeting = meeting
         self.client = meeting.client if meeting else "Unsorted"
         title = notes_title or (meeting.title if meeting else "")
         self.kind = (meeting.kind if meeting and meeting.kind else
@@ -306,6 +317,10 @@ class Engine:
         if self.terms is not None:
             self.terms.set_definition(key, definition)
 
+    def ideas_now(self, kind: str = "join in") -> None:
+        """You asked: something to say now, or small talk."""
+        self.ideas.request(kind, "Small talk" if kind == "small talk" else "Asked by you")
+
     def suggest(self, mode: str = "reply", reason: str = "Asked by you") -> None:
         self.suggester.request(mode, reason)
 
@@ -439,7 +454,12 @@ class Engine:
             self._publish(event)
             if event.text:
                 who = self.speaker_display(event.speaker_id, event.source)
-                self.suggester.on_final(who, event.text, self.is_me(event.speaker_id, event.source), event.id)
+                mine = self.is_me(event.speaker_id, event.source)
+                self.suggester.on_final(who, event.text, mine, event.id)
+                try:
+                    self.ideas.on_line(who, event.text, mine)
+                except Exception:
+                    log.exception("Ideas failed")
 
     # ---- lifecycle -------------------------------------------------------------------
     def start(self) -> None:
@@ -490,6 +510,7 @@ class Engine:
                 raise RuntimeError("No audio source could be opened")
             self._running = True
             self.started_at = datetime.now()
+            self.ideas.started = self.ideas.last_me = time.monotonic()
             self._publish(Status(
                 "listening", "Input: " + " + ".join(s.device_name for s in self.active_sources),
                 device=self.runner.device_desc, model=self.runner.model_name,

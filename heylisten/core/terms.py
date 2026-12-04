@@ -268,6 +268,8 @@ class DefinitionLookup:
         providers = self.llm_providers() if rejected else self.providers()   # Wikipedia has only one meaning
         for name in providers:
             try:
+                if name == "ollama" and not rejected and term.islower() and self._ollama_common(term, context):
+                    return None, "common"     # the local model defines everything; ask it this first
                 fn = getattr(self, f"_{name}")
                 text = fn(term) if name == "wikipedia" else fn(self.prompt(term, context, rejected, *self.taste()))
             except Exception as exc:
@@ -297,12 +299,28 @@ class DefinitionLookup:
         return out
 
     def _ollama(self, prompt: str) -> str:
-        body = json.dumps({"model": self.terms.ollama_model, "system": self.system,
-                           "prompt": prompt, "stream": False}).encode()
-        req = urllib.request.Request(self.terms.ollama_url.rstrip("/") + "/api/generate", body,
-                                     {"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=30) as r:
+        body = json.dumps({"model": self.terms.ollama_model, "system": self.system, "prompt": prompt,
+                           "stream": False, "think": False, "keep_alive": "30m",
+                           "options": {"temperature": 0.2, "num_predict": 120}}).encode()
+        url = self.terms.ollama_url.rstrip("/").replace("//localhost", "//127.0.0.1")   # localhost is ~2 s slower
+        req = urllib.request.Request(url + "/api/generate", body, {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=20) as r:
             return json.loads(r.read())["response"]
+
+    def _ollama_common(self, term: str, context: str) -> bool:
+        """Is this an everyday word any professional knows? (Small models define words like "messaged" otherwise.)"""
+        liked, skipped = self.taste()
+        if term in liked:
+            return False
+        q = (f'In a work meeting at {self.system.split("Where the listener works: ")[-1].split(". ")[0]}, someone said: '
+             f'"{context or term}".\nIs "{term}" an everyday English word that any professional already knows '
+             '(not a technical, medical, software or industry term)? Answer only YES or NO.')
+        body = json.dumps({"model": self.terms.ollama_model, "prompt": q, "stream": False, "think": False,
+                           "keep_alive": "30m", "options": {"temperature": 0, "num_predict": 3}}).encode()
+        url = self.terms.ollama_url.rstrip("/").replace("//localhost", "//127.0.0.1")
+        req = urllib.request.Request(url + "/api/generate", body, {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return json.loads(r.read())["response"].strip().upper().startswith("Y")
 
     def _claude(self, prompt: str) -> str:
         return self.claude.complete(self.system, prompt, max_tokens=1024)

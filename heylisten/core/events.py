@@ -85,6 +85,17 @@ class Suggestion:
 
 
 @dataclass(frozen=True)
+class Ideas:
+    """Things you could say now (to take part, not just answer): [(kind, text)], kind Ask | Add | Small talk."""
+
+    id: int
+    items: list
+    reason: str = ""
+    error: str = ""
+    source: str = ""          # local | claude
+
+
+@dataclass(frozen=True)
 class Notice:
     """Something the user should know about (notes file path, cloud state...)."""
 

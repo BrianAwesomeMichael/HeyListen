@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 
 from ..config import Config
 from ..core.engine import Engine
-from ..core.events import Caption, Event, Notice, SpeakerUpdate, Status, Suggestion, Term
+from ..core.events import Caption, Event, Ideas, Notice, SpeakerUpdate, Status, Suggestion, Term
 from . import theme
 
 SOURCE_LABELS = {"mic": "Room", "system": "Meeting"}
@@ -328,6 +328,51 @@ class SuggestionCard(QFrame):
         self.show()
 
 
+class IdeasCard(QFrame):
+    """"You could say": a question, a point to add, or small talk, so you take part."""
+
+    COLORS = {"Ask": theme.SPEAKER, "Add": theme.ACCENT_TEXT, "Small talk": theme.TERM}
+
+    def __init__(self, window: "MainWindow"):
+        super().__init__(objectName="SuggestCard")
+        self.window_ = window
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 10, 18, 10)
+        lay.setSpacing(6)
+        top = QHBoxLayout()
+        self.head = label("YOU COULD SAY", "SuggestLabel")
+        top.addWidget(self.head)
+        top.addStretch()
+        self.reason = label("", "Subtitle")
+        top.addWidget(self.reason)
+        close = QPushButton("✕", objectName="IconButton", toolTip="Dismiss")
+        close.clicked.connect(self.hide)
+        top.addWidget(close)
+        lay.addLayout(top)
+        self.items = QVBoxLayout()
+        self.items.setSpacing(4)
+        lay.addLayout(self.items)
+        self.hide()
+
+    def show_ideas(self, ev: Ideas) -> None:
+        while self.items.count():
+            w = self.items.takeAt(0).widget()
+            if w is not None:
+                w.deleteLater()
+        self.reason.setText(ev.reason + (" · on this PC" if ev.source == "local" else ""))
+        if ev.error:
+            self.items.addWidget(label(ev.error, "Subtitle", wrap=True))
+        for kind, text in ev.items:
+            color = self.COLORS.get(kind, theme.TEXT_BODY)
+            lab = QLabel(f'<span style="color:{color};font-weight:600">{html.escape(kind)}</span>'
+                         f'&nbsp;&nbsp;{html.escape(text)}', objectName="SuggestText")
+            lab.setWordWrap(True)
+            lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            lab.setStyleSheet("font-size:14px;")
+            self.items.addWidget(lab)
+        self.show()
+
+
 # ---- main window -----------------------------------------------------------------------
 
 class AgendaItem(QLabel):
@@ -516,6 +561,8 @@ class MainWindow(QWidget):
         self.footer.setVisible(view != "compact")
         self.subtitle.setVisible(view != "compact")
         self.suggest_btn.setVisible(view != "compact" and self.config.suggestions.enabled)
+        for b in (self.idea_btn, self.chat_btn):
+            b.setVisible(view != "compact" and self.config.suggestions.enabled and self.config.suggestions.ideas)
         self.section_label.setVisible(view != "compact")
         self._apply_compact()
         if view == "compact":
@@ -627,6 +674,13 @@ class MainWindow(QWidget):
         self.suggest_btn.clicked.connect(lambda: self.engine.suggest("reply", "Asked by you"))
         self.suggest_btn.setVisible(self.config.suggestions.enabled)
         top.addWidget(self.suggest_btn)
+        self.idea_btn = QPushButton("Give me an idea", toolTip="Something you could ask or add right now")
+        self.idea_btn.clicked.connect(lambda: self.engine.ideas_now("join in"))
+        self.chat_btn = QPushButton("Small talk", toolTip="Something light to chat about (start of a meeting)")
+        self.chat_btn.clicked.connect(lambda: self.engine.ideas_now("small talk"))
+        for b in (self.idea_btn, self.chat_btn):
+            b.setVisible(self.config.suggestions.enabled and self.config.suggestions.ideas)
+            top.insertWidget(top.count() - 1, b)
         lay.addLayout(top)
 
         self.scroll = QScrollArea()
@@ -645,6 +699,8 @@ class MainWindow(QWidget):
         bar.rangeChanged.connect(lambda _min, mx: self._stick_to_bottom and bar.setValue(mx))
         lay.addWidget(self.scroll, 1)
 
+        self.ideas = IdeasCard(self)
+        lay.addWidget(self.ideas)
         self.suggestion = SuggestionCard(self)
         lay.addWidget(self.suggestion)
         return col
@@ -739,6 +795,8 @@ class MainWindow(QWidget):
             self.show_term_event(ev)
         elif isinstance(ev, Suggestion):
             self.suggestion.show_suggestion(ev)
+        elif isinstance(ev, Ideas):
+            self.ideas.show_ideas(ev)
         elif isinstance(ev, Notice):
             self.show_notice(ev)
 
