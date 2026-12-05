@@ -82,6 +82,7 @@ class CloudConfig:
     model: str = "claude-opus-5-5"
     effort: str = "low"              # low keeps suggestions fast
     fast_model: str = ""             # model for the "you were asked" card; empty = the main model (Opus answered faster than Haiku in tests)
+    local_only: bool = False         # use only the local model ([suggestions] local_model) for everything: no Claude, no cost
     api_key: str = ""                # optional; put it in config.local.toml only (Settings does this)
 
 

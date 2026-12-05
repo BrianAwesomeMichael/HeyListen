@@ -18,6 +18,7 @@ from ..core.feedback import VERDICTS
 from ..core.meeting import type_names
 from ..core.wrapup import Todo, WrapUp, make_wrapup, wrapup_markdown
 from . import theme
+from .rate import Thumbs
 from .review import ReviewPanel, engine_title
 from .tasks import default_due, pick_date
 
@@ -29,15 +30,18 @@ class _Done(QObject):
 
 
 class SuggestionRow(QFrame):
-    def __init__(self, s: dict):
+    def __init__(self, s: dict, rated: dict | None = None):
         super().__init__(objectName="TermCard")
         self.s = s
+        self.rated = rated              # already rated during the meeting (👍 / 👎 on the card)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(14, 10, 14, 10)
         lay.setSpacing(6)
         heard = s.get("heard") or []
         if heard:
-            h = QLabel(f"{s.get('at', '')}  ·  Heard: “{heard[-1]}”", objectName="Subtitle")
+            who = {"local": "on this PC", "claude": "Claude"}.get(s.get("source", ""), "")
+            h = QLabel(f"{s.get('at', '')}{'  ·  ' + who if who else ''}  ·  Heard: “{heard[-1]}”",
+                       objectName="Subtitle")
             h.setWordWrap(True)
             lay.addWidget(h)
         t = QLabel(s["text"], objectName="SuggestText")
@@ -52,6 +56,15 @@ class SuggestionRow(QFrame):
         row.addWidget(self.verdict)
         self.better = QLineEdit(placeholderText="What I'd have said instead (optional)")
         row.addWidget(self.better, 1)
+        if rated:
+            self.verdict.setCurrentIndex(max(0, self.verdict.findData(rated.get("verdict", ""))))
+            self.better.setText(rated.get("better", ""))
+
+    def changed(self) -> bool:
+        if not self.verdict.currentData():
+            return False
+        r = self.rated or {}
+        return (self.verdict.currentData(), self.better.text().strip()) != (r.get("verdict"), r.get("better", ""))
         lay.addLayout(row)
 
 
@@ -177,6 +190,13 @@ class WrapUpWindow(QWidget):
         l1.setContentsMargins(4, 12, 4, 4)
         self.summary = QTextBrowser()
         l1.addWidget(self.summary, 1)
+        rate_row = QHBoxLayout()
+        rate_row.addStretch()
+        rate_row.addWidget(QLabel("How was this summary?", objectName="Subtitle"))
+        self.summary_thumbs = Thumbs(self._rate_summary, "this summary", ask_note=True)
+        self.summary_thumbs.setEnabled(False)
+        rate_row.addWidget(self.summary_thumbs)
+        l1.addLayout(rate_row)
         self.tabs.addTab(t1, "Summary")
 
         # Tab: to-dos, yours and other people's.
@@ -228,8 +248,9 @@ class WrapUpWindow(QWidget):
             il = QVBoxLayout(inner4)
             il.setContentsMargins(0, 0, 6, 0)
             il.setSpacing(10)
+            fb = engine.suggester.feedback
             for s in history:
-                r = SuggestionRow(s)
+                r = SuggestionRow(s, fb.verdict_of(s["text"]) if fb is not None else None)
                 self.sugg_rows.append(r)
                 il.addWidget(r)
             il.addStretch()
@@ -317,15 +338,18 @@ class WrapUpWindow(QWidget):
         if not ok:
             self.summary.setMarkdown(f"_No summary: {why}. You can still add to-dos on the To-dos tab._")
             return
-        self.summary.setMarkdown("_Claude is writing the summary and finding the to-dos…_")
+        writer = "The local model" if getattr(self.engine.claude, "is_local", False) else "Claude"
+        self.summary.setMarkdown(f"_{writer} is writing the summary and finding the to-dos…_")
         e, cfg = self.engine, self.cfg
         me = e.my_display() if e.mic_is_me() else (e.guess_me() or cfg.suggestions.my_name)
         lines = e.review_lines(me or "")
         names = set(e.suggester.names) | ({cfg.suggestions.my_name} if cfg.suggestions.my_name else set())
 
         def work():
+            fb = e.suggester.feedback
             self._done.done.emit(make_wrapup(lines, e.meeting, e.claude, e.redactor, names,
-                                             cfg.suggestions.my_name, cfg.company.about, when=e.started_at))
+                                             cfg.suggestions.my_name, cfg.company.about, when=e.started_at,
+                                             guidance=fb.summary_block() if fb is not None else ""))
 
         threading.Thread(target=work, name="wrapup", daemon=True).start()
 
@@ -340,6 +364,7 @@ class WrapUpWindow(QWidget):
             self.summary.setMarkdown(f"_No summary: {w.error}_")
             return
         self.summary.setMarkdown(w.summary or "_Nothing to summarize._")
+        self.summary_thumbs.setEnabled(bool(w.summary))
         for t in w.todos:
             if not t.due:
                 t.due = default_due(self.cfg, self.meeting_day)
@@ -438,12 +463,19 @@ class WrapUpWindow(QWidget):
         fb = e.suggester.feedback
         for r in self.sugg_rows:
             verdict = r.verdict.currentData()
-            if verdict and fb is not None:
-                fb.add(r.s["text"], verdict, better=r.better.text().strip(), meeting=title, heard=r.s.get("heard"))
+            if fb is not None and r.changed():
+                fb.add(r.s["text"], verdict, better=r.better.text().strip(), meeting=title, heard=r.s.get("heard"),
+                       source=r.s.get("source", "claude"))
         if self.catalog.connected and self.to_clickup.isChecked():
             self.tray.send_todos([t for t in todos if t.mine])
         self.tray.after_wrapup()
         self.close()
+
+    def _rate_summary(self, verdict: str, note: str, better: str) -> None:
+        w = self.result
+        if w is not None and w.summary:
+            src = "local" if getattr(self.engine.claude, "is_local", False) else "claude"
+            self.engine.rate("summary", w.summary.strip()[:600], verdict, src, note, better)
 
     def delete_meeting(self) -> None:
         box = QMessageBox(QMessageBox.Warning, "Delete this meeting?",

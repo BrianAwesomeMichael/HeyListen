@@ -253,7 +253,8 @@ class DefinitionLookup:
         out = []
         if self.terms.ollama_model:
             out.append("ollama")
-        if self.cloud.enabled and self.claude is not None and self.claude.available()[0]:
+        if (self.cloud.enabled and self.claude is not None and not getattr(self.claude, "is_local", False)
+                and self.claude.available()[0]):
             out.append("claude")
         if self.cloud.enabled and self.terms.web_lookup:
             out.append("wikipedia")

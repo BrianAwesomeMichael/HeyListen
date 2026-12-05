@@ -79,6 +79,7 @@ class IdeaCoach:
         self.company = company
         self.redact = redact                 # names and details out, for the Claude fallback only
         self.meeting = None
+        self.feedback = None                 # SuggestionFeedback: ideas you liked / didn't
         self.lines: list[tuple[float, str, str, bool]] = []    # (monotonic time, speaker, text, is me)
         self.started = time.monotonic()
         self.last_me = time.monotonic()
@@ -159,6 +160,10 @@ class IdeaCoach:
         if recent:
             parts.append("Just said (most recent last):\n" +
                          "\n".join(f"{'Me' if me else who}: {text}" for _, who, text, me in recent))
+        if self.feedback is not None:
+            block = self.feedback.ideas_block()
+            if block:
+                parts.append(block)
         if kind == "small talk":
             parts.append("The meeting is just starting. Give small talk (CHAT) Me could open with, fitting the day "
                          "and the people, plus one easy ASK to get into the meeting.")

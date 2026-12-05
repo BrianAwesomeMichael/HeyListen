@@ -20,6 +20,7 @@ from ..config import Config
 from ..core.engine import Engine
 from ..core.events import Caption, Event, Ideas, Notice, SpeakerUpdate, Status, Suggestion, Term
 from . import theme
+from .rate import Thumbs
 
 SOURCE_LABELS = {"mic": "Room", "system": "Meeting"}
 SPEAKER_COL = 120
@@ -281,6 +282,10 @@ class SuggestionCard(QFrame):
         for b in (self.copy_btn, self.shorter_btn, self.question_btn):
             buttons.addWidget(b)
         buttons.addStretch()
+        self.current: Suggestion | None = None
+        self.thumbs = Thumbs(self._rate, "this answer")
+        self.thumbs.hide()
+        buttons.addWidget(self.thumbs)
         lay.addLayout(top)
         lay.addWidget(self.ask)
         lay.addWidget(self.text)
@@ -292,8 +297,18 @@ class SuggestionCard(QFrame):
         self.copy_btn.setText("Copied")
         QTimer.singleShot(1500, lambda: self.copy_btn.setText("Copy"))
 
+    def _rate(self, verdict: str, note: str, better: str) -> None:
+        s = self.current
+        if s is not None:
+            self.window_.engine.rate("reply", s.text, verdict, s.source, note, better,
+                                     heard=[s.ask] if s.ask else None)
+
     def show_suggestion(self, s: Suggestion) -> None:
         self.reason.setText(s.reason)
+        if s.status == "ready" and (self.current is None or self.current.text != s.text):
+            self.thumbs.reset()          # a new answer (or Claude's replacing the quick one): not rated yet
+        self.current = s if s.status == "ready" else None
+        self.thumbs.setVisible(s.status == "ready")
         self.head.setText("QUICK ANSWER · ON THIS PC" if s.source == "local" else "SUGGESTED RESPONSE · CLAUDE")
         ready = s.status == "ready"
         for b in (self.copy_btn, self.shorter_btn, self.question_btn):
@@ -364,12 +379,18 @@ class IdeasCard(QFrame):
             self.items.addWidget(label(ev.error, "Subtitle", wrap=True))
         for kind, text in ev.items:
             color = self.COLORS.get(kind, theme.TEXT_BODY)
+            row = QWidget(objectName="Clear")
+            rl = QHBoxLayout(row)
+            rl.setContentsMargins(0, 0, 0, 0)
             lab = QLabel(f'<span style="color:{color};font-weight:600">{html.escape(kind)}</span>'
                          f'&nbsp;&nbsp;{html.escape(text)}', objectName="SuggestText")
             lab.setWordWrap(True)
             lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
             lab.setStyleSheet("font-size:14px;")
-            self.items.addWidget(lab)
+            rl.addWidget(lab, 1)
+            rl.addWidget(Thumbs(lambda v, n, b, t=f"{kind}: {text}", src=ev.source:
+                                self.window_.engine.rate("idea", t, v, src, n, b), "this idea"))
+            self.items.addWidget(row)
         self.show()
 
 

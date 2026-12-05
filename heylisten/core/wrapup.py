@@ -108,7 +108,7 @@ def parse_wrapup(text: str, me_names: set[str]) -> WrapUp:
 
 
 def make_wrapup(lines: list[TLine], meeting, claude, redactor: Redactor, names: set[str], me: str,
-                about: str = "", when=None) -> WrapUp:
+                about: str = "", when=None, guidance: str = "") -> WrapUp:
     """Blocking. Without Claude, returns an empty wrap-up with the reason in .error."""
     ok, why = claude.available() if claude else (False, "No Claude client")
     if not ok:
@@ -119,7 +119,8 @@ def make_wrapup(lines: list[TLine], meeting, claude, redactor: Redactor, names: 
         head.append(f"Meeting: {redactor.redact(meeting.title, names, me=me).text}")
         if meeting.agenda:
             head.append("Agenda:\n" + "\n".join(f"- {redactor.redact(a, names, me=me).text}" for a in meeting.agenda))
-    prompt = "\n\n".join(head + [f"Transcript:\n{transcript}", "Write the wrap-up."])
+    prompt = "\n\n".join(head + [f"Transcript:\n{transcript}"] + ([guidance] if guidance else [])
+                         + ["Write the wrap-up."])
     from .terms import DEFAULT_ABOUT
     try:
         from datetime import datetime

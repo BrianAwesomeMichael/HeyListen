@@ -95,12 +95,17 @@ class Engine:
                 config = _dc.replace(config, terms=_dc.replace(config.terms, ollama_model=config.suggestions.local_model,
                                                                 ollama_url=config.suggestions.local_url))
                 self.config = config
+        if config.cloud.local_only:     # nothing goes to Claude: the local model does it all
+            from .local_llm import LocalAsClaude
+            self.claude = LocalAsClaude(self.suggester.local)
+            self.suggester.claude = self.claude
         from .ideas import IdeaCoach
         me_name = config.suggestions.my_name
         self.ideas = IdeaCoach(config.suggestions, self._publish, self.suggester.local, self.claude,
                                config.company.name,
                                redact=lambda t: self.redactor.redact(t, self.suggester.names, me=me_name).text)
         self.ideas.meeting = meeting
+        self.ideas.feedback = self.suggester.feedback
         self.client = meeting.client if meeting else "Unsorted"
         title = notes_title or (meeting.title if meeting else "")
         self.kind = (meeting.kind if meeting and meeting.kind else
@@ -301,6 +306,18 @@ class Engine:
     def hide_term(self, key: str, days: int = 1) -> None:
         if self.terms is not None:
             self.terms.hide(key, days)
+
+    def rate(self, kind: str, text: str, verdict: str, source: str = "", note: str = "", better: str = "",
+             heard: list[str] | None = None) -> None:
+        """👍 / 👎 on a reply, an idea or the summary; verdict "" takes the rating back."""
+        fb = self.suggester.feedback
+        if fb is None or not text:
+            return
+        if not verdict:
+            fb.remove(text, kind)
+            return
+        title = self.meeting.title if self.meeting is not None else ""
+        fb.add(text, verdict, note=note, better=better, meeting=title, heard=heard, kind=kind, source=source)
 
     def like_term(self, key: str, on: bool = True) -> None:
         if self.terms is not None:

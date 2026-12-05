@@ -199,6 +199,20 @@ class SettingsDialog(QDialog):
         row.addWidget(self.sign_out)
         lay.addLayout(row)
         self._update_claude()
+        local = config.suggestions.local_model
+        self.local_only = QCheckBox(f"Use only the model on this PC{f' ({local})' if local else ''}: "
+                                    "no Claude, no cost")
+        self.local_only.setToolTip("Replies, the wrap-up summary and to-dos, the performance review and term "
+                                   "definitions all run on the local model. Free and private, a little less "
+                                   "polished. Takes effect from the next meeting.")
+        self.local_only.setChecked(config.cloud.local_only)
+        self.local_only.setEnabled(bool(local) or config.cloud.local_only)
+        lay.addWidget(self.local_only)
+        if not local:
+            lay.addWidget(_help("Needs a local model first: set <i>local_model</i> under [suggestions] "
+                                "(for example qwen3.5:9b with Ollama)."))
+        lay.addWidget(_help("Rate answers with 👍 / 👎 as you go: both the local model and Claude learn your "
+                            "style from your ratings."))
         form = QFormLayout()
         self.coach = QComboBox()
         for key, text in COACH_MODES:
@@ -452,8 +466,9 @@ class SettingsDialog(QDialog):
             "clickup": {"add_my_todos": self.cu_add.isChecked(), "my_list": self.cu_list.text().strip()},
             "ui": {"hide_setup": not self.show_setup.isChecked()},
         }
+        updates["cloud"] = {"local_only": self.local_only.isChecked()}
         if self.config.cloud.api_key and get_key():
-            updates["cloud"] = {"api_key": ""}   # moved to the password store: take it out of the file
+            updates["cloud"]["api_key"] = ""     # moved to the password store: take it out of the file
         save_local_settings(updates, self.config_path)
         if os.environ.get("APPDATA"):
             installed = (startup.startup_folder() / startup.SHORTCUT).exists()

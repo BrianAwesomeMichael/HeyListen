@@ -33,12 +33,15 @@ class LocalModel:
     def usable(self) -> bool:
         return bool(self.model) and time.monotonic() - self.failed_at > 120   # retry a couple of minutes later
 
-    def _chat(self, system: str, user: str, max_tokens: int, timeout: float) -> str:
+    def _chat(self, system: str, user: str, max_tokens: int, timeout: float, num_ctx: int = 0) -> str:
+        options = {"temperature": 0.3, "num_predict": max_tokens}
+        if num_ctx:
+            options["num_ctx"] = num_ctx          # long prompts (a whole meeting): a bigger window
         body = json.dumps({
             "model": self.model, "stream": False, "think": False, "keep_alive": "30m",
             "messages": ([{"role": "system", "content": system}] if system else []) +
                         [{"role": "user", "content": user}],
-            "options": {"temperature": 0.3, "num_predict": max_tokens},
+            "options": options,
         }).encode()
         req = urllib.request.Request(self.url + "/api/chat", body, {"Content-Type": "application/json"})
         try:
@@ -80,3 +83,35 @@ class LocalModel:
 
 
 LocalJudge = LocalModel     # older name
+
+MAX_CTX = 32768
+
+
+class LocalAsClaude:
+    """[cloud] local_only: the local model stands in for Claude everywhere (wrap-up, review,
+    replies, definitions). Same complete() / available() as Claude, so nothing else changes."""
+
+    is_local = True
+
+    def __init__(self, local: LocalModel):
+        self.local = local
+        self.cfg = None
+
+    def available(self) -> tuple[bool, str]:
+        if not self.local or not self.local.model:
+            return False, "Local only is on, but no local model is set ([suggestions] local_model)"
+        if not self.local.usable:
+            return False, f"The local model ({self.local.model}) isn't answering: is Ollama running?"
+        return True, f"On this PC ({self.local.model})"
+
+    def complete(self, system: str, user: str, max_tokens: int = 2000, effort: str | None = None,
+                 timeout: float | None = None, model: str | None = None) -> str:
+        ok, why = self.available()
+        if not ok:
+            raise RuntimeError(why)
+        need = (len(system) + len(user)) // 3 + min(max_tokens, 4000) + 256     # ~3 characters a token
+        num_ctx = 0 if need <= 4096 else min(MAX_CTX, 1 << (need - 1).bit_length())
+        text = self.local._chat(system, user, min(max_tokens, 4000), timeout or 240, num_ctx)
+        if not text:
+            raise RuntimeError("The local model returned no text")
+        return text

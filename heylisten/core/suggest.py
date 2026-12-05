@@ -249,7 +249,8 @@ class Suggester:
         self._early.clear()
         self.publish(Suggestion(sid, "thinking", mode=mode, reason=reason))
 
-        local = self.local if (mode == "reply" and self.cfg.local_first and self.local is not None
+        only_local = getattr(self.claude, "is_local", False)     # [cloud] local_only: no race, it's the one answer
+        local = self.local if (mode == "reply" and self.cfg.local_first and self.local is not None and not only_local
                                 and getattr(self.local, "usable", False)) else None
         race = {"claude": False, "local": None}    # Claude's answer always wins; the local one only goes first
         lock = threading.Lock()
@@ -293,11 +294,12 @@ class Suggester:
                 log.info("Suggestion in %.1f s%s", time.perf_counter() - t0, f" ({model})" if model else "")
                 self._last_text = text
                 heard = [f"{l.speaker}: {l.text}" for l in self.recent_lines()[-4:]]
+                source = "local" if only_local else "claude"
                 self.history.append({"id": sid, "mode": mode, "reason": reason, "text": text, "heard": heard,
-                                     "at": time.strftime("%H:%M:%S")})
+                                     "at": time.strftime("%H:%M:%S"), "source": source})
                 used = f" · used {', '.join(self.last_sources)}" if self.last_sources else ""
                 self.publish(Suggestion(sid, "ready", text=text, mode=mode, reason=reason + used, ask=ask,
-                                        source="claude"))
+                                        source=source))
             except Exception as exc:
                 from .errors import report
                 msg = report(log, exc, context="Suggestion")
@@ -305,6 +307,9 @@ class Suggester:
                     race["claude"] = True
                     quick = race["local"]
                 if quick:      # keep the quick answer rather than wiping it
+                    self.history.append({"id": sid, "mode": mode, "reason": reason, "text": quick[1],
+                                         "heard": [f"{l.speaker}: {l.text}" for l in self.recent_lines()[-4:]],
+                                         "at": time.strftime("%H:%M:%S"), "source": "local"})
                     self.publish(Suggestion(sid, "ready", text=quick[1], mode=mode, ask=quick[0], source="local",
                                             reason=f"{reason} · quick answer on this PC (Claude: {msg})"))
                 else:
