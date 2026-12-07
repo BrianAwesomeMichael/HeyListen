@@ -440,8 +440,29 @@ class TrayApp(QObject):
                     self.remind(m, "STARTING NOW")
         self.update_tooltip(now)
 
+    def warm_up(self) -> None:
+        """A meeting is coming: load the speech model and the local model now, not when it starts."""
+        if self.engine is not None:
+            return
+        threading.Thread(target=lambda: self._safe(lambda: self.runner.load(lambda s: None)),
+                         name="whisper-warmup", daemon=True).start()
+        s = self.config.suggestions
+        if s.local_model:
+            from ..core.local_llm import LocalModel
+            if getattr(self, "_local", None) is None:
+                self._local = LocalModel(s.local_model, s.local_url, s.my_name)
+            self._local.warm_up()
+
+    @staticmethod
+    def _safe(fn) -> None:
+        try:
+            fn()
+        except Exception:
+            log.exception("Warm-up failed")
+
     def remind(self, m: Meeting, heading: str, auto_hide_s: int = 0) -> None:
         log.info("Reminder: %s — %s", heading, m.title)
+        self.warm_up()
         for c in list(self.cards):
             try:
                 c.close()

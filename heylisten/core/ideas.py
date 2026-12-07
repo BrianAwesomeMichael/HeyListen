@@ -131,15 +131,22 @@ class IdeaCoach:
                 system = SYSTEM.format(company=self.company, n=2 if kind == "join in" else 3)
                 t0 = time.perf_counter()
                 if self.local is not None and getattr(self.local, "usable", False):
-                    raw, where = self.local.draft(system, prompt, timeout=15), "local"
+                    raw, where = self.local.draft(system, prompt, timeout=30), "local"
                 else:
                     raw, where = self.claude.complete(system, self.redact(prompt), max_tokens=600, effort="low"), "claude"
                 ideas = parse_ideas(raw)
                 log.info("Ideas (%s, %s) in %.1f s: %d", kind, where, time.perf_counter() - t0, len(ideas))
                 if ideas:
                     self.publish(Ideas(iid, ideas, reason, source=where))
+                elif reason == "Asked by you" or kind == "small talk":
+                    self.publish(Ideas(iid, [], reason, "No ideas this time. Try again in a moment."))
             except Exception as exc:
                 log.info("Ideas failed: %s", exc)
+                slow = "timed out" in str(exc).lower()
+                msg = ("The model on this PC is slow right now (the graphics card is busy). Try again in a moment."
+                       if slow else f"Couldn't get ideas: {exc}")
+                if reason == "Asked by you" or kind == "small talk":    # not for the quiet nudge
+                    self.publish(Ideas(iid, [], reason, msg))
             finally:
                 self._busy = False
 

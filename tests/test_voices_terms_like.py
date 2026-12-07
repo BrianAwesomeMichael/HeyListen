@@ -32,15 +32,17 @@ def test_one_corrected_line_splits_the_voices(tmp_path):
     t = SpeakerTracker(SpeakersConfig(call_match_threshold=0.5), Emb(), VoiceBook(tmp_path / "v.json"), ups.append)
     who = ["mike", "nolan", "mike", "nolan", "nolan", "mike", "mike", "nolan"]
     sids = [t.identify(clip(w), True, "system", line_id=i) for i, w in enumerate(who)]
-    assert len(set(sids)) == 1                       # alike enough that everyone is one voice
-    t.set_name(sids[0], "Mike Doyle")
-    moved = t.split_line(1, "Nolan Price")           # "this line is Nolan"
-    nolan = t.lines[1][2]
+    t.set_name(t.lines[0][2], "Mike Doyle")         # the voice line 0 has now (re-sorting may move lines)
+    t.split_line(1, "Nolan Price")                   # "this line is Nolan"
+    nolan = t.root(t.lines[1][2]).id
     assert t.speakers[nolan].name == "Nolan Price"
-    assert {lid for lid, _ in moved} == {i for i, w in enumerate(who) if w == "nolan"}
+    # Every line ends up with the right person (re-sorting may already have done most of it).
+    owner = {i: t.root(t.lines[i][2]).id for i in range(len(who))}
+    assert {i for i, o in owner.items() if o == nolan} == {i for i, w in enumerate(who) if w == "nolan"}
+    assert t.root(t.lines[0][2]).name == "Mike Doyle"
     # From now on new lines go to the right person.
     assert t.identify(clip("nolan"), True, "system", line_id=99) == nolan
-    assert t.identify(clip("mike"), True, "system", line_id=100) == sids[0]
+    assert t.identify(clip("mike"), True, "system", line_id=100) == t.root(t.lines[0][2]).id
     assert "Nolan Price" in t.voicebook.people
 
 

@@ -58,6 +58,20 @@ def build_sources(config: Config) -> list:
     return out
 
 
+def _log_gpu_memory() -> None:
+    """For the log: how full the graphics card is (a full card makes the local model crawl)."""
+    import subprocess
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=5,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        used, total = (int(x) for x in out.splitlines()[0].split(","))
+        (log.warning if total - used < 1500 else log.info)(
+            "Graphics card memory: %.1f of %.1f GB used", used / 1024, total / 1024)
+    except Exception:
+        pass
+
+
 class Engine:
     def __init__(self, config: Config, sources: list | None = None, notes_title: str = "",
                  meeting: Meeting | None = None, runner: WhisperRunner | None = None,
@@ -209,6 +223,7 @@ class Engine:
         voicebook = VoiceBook(data / "voices.json")
         self.speakers = SpeakerTracker(cfg, embedder, voicebook, self._on_speaker_update)
         self.speakers.resolve = self.resolve
+        self.speakers.background = True     # re-sorting voices never holds up captions
         self._refresh_names()
         log.info("Speaker model loaded; %d saved voices in %s", len(voicebook.people), data)
 
@@ -449,6 +464,10 @@ class Engine:
                 try:
                     sid = self.speakers.identify(audio, commit=True, source=event.source, line_id=event.id)
                     event = dataclasses.replace(event, speaker_id=sid)
+                    for lid, new in self.speakers.take_moves():     # voices re-sorted: relabel earlier lines
+                        cap = self._captions.get(lid)
+                        if cap is not None and lid != event.id:
+                            self._publish(dataclasses.replace(cap, speaker_id=new))
                 except Exception:
                     log.exception("Speaker identification failed")
             if event.text and self.speakers is not None and self.config.speakers.auto_name:
@@ -508,6 +527,7 @@ class Engine:
                 except Exception:
                     log.exception("Speaker identification unavailable; captions continue without names")
             self.runner.load(self._publish)
+            _log_gpu_memory()
             if self.notes is not None:
                 self.notes.started = datetime.now()   # caption times count from here
             if self.record_audio:

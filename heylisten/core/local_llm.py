@@ -28,6 +28,7 @@ class LocalModel:
         # "localhost" costs ~2 s per call on Windows (it tries IPv6 first): use the address itself.
         self.model, self.url, self.my_name = model, url.rstrip("/").replace("//localhost", "//127.0.0.1"), my_name
         self.failed_at = 0.0
+        self.warming = False
 
     @property
     def usable(self) -> bool:
@@ -48,14 +49,18 @@ class LocalModel:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return (json.loads(r.read()).get("message") or {}).get("content", "").strip()
         except Exception as exc:
-            log.info("Local model %s not answering (%s)", self.model, exc)
-            self.failed_at = time.monotonic()
+            if "timed out" in str(exc).lower() or isinstance(exc, TimeoutError):
+                log.info("Local model %s slow: no answer in %.0f s (graphics card busy?)", self.model, timeout)
+            else:
+                log.info("Local model %s not answering (%s)", self.model, exc)
+                self.failed_at = time.monotonic()      # Ollama not running: try again in a couple of minutes
             raise
 
     def warm_up(self) -> None:
         """Load the model onto the graphics card in the background, so the first answer is quick."""
-        if not self.usable:
+        if not self.usable or self.warming:
             return
+        self.warming = True
 
         def go():
             try:
@@ -64,6 +69,8 @@ class LocalModel:
                 log.info("Local model %s ready in %.1f s", self.model, time.perf_counter() - t0)
             except Exception:
                 pass
+            finally:
+                self.warming = False
 
         threading.Thread(target=go, name="local-warmup", daemon=True).start()
 

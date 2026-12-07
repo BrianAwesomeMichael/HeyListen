@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import Counter
 import threading
 import time
 import urllib.request
@@ -35,6 +36,94 @@ NEW_VOICE_S = 2.5
 NEW_VOICE_MARGIN = 0.05  # a new voice also needs to be clearly below the threshold
 LOOSE_MATCH = 0.2        # short lines: accept the closest voice down to threshold - this
 MERGE_MARGIN = 0.10      # two voices this far above the threshold are one person: merge them
+RESORT_MIN_S = 2.0       # lines this long are reliable enough to sort voices by
+RESORT_EVERY = 4         # re-sort a channel's voices after this many new reliable lines
+RESORT_WINDOW = 150      # ...looking at this many recent reliable lines
+SPLIT_FLOOR = 0.25       # how clearly a group must hold two voices before it is split
+SAME_VOICE = 0.92        # two groups whose average voices are this alike are one person
+MIN_VOICE_LINES = 3      # a new voice from re-sorting needs this many reliable lines
+
+
+def _agglomerate(E: np.ndarray) -> list[np.ndarray]:
+    """Average-linkage clustering on cosine similarity: the labels after each merge."""
+    n = len(E)
+    S = (E @ E.T).astype(np.float64)
+    np.fill_diagonal(S, -9)
+    size = np.ones(n)
+    alive = np.ones(n, bool)
+    lab = np.arange(n)
+    out = []
+    while alive.sum() > 1:
+        M = np.where(alive[:, None] & alive[None], S, -9)
+        i, j = np.unravel_index(int(np.argmax(M)), M.shape)
+        S[i] = S[:, i] = (size[i] * S[i] + size[j] * S[j]) / (size[i] + size[j])
+        S[i, i] = -9
+        size[i] += size[j]
+        alive[j] = False
+        lab[lab == j] = i
+        out.append(lab.copy())
+    return out
+
+
+def _silhouette(D: np.ndarray, lab: np.ndarray) -> float:
+    ks = np.unique(lab)
+    if len(ks) < 2:
+        return -1.0
+    total = 0.0
+    for i in range(len(lab)):
+        own = lab == lab[i]
+        if own.sum() < 2:
+            continue
+        a = D[i, own].sum() / (own.sum() - 1)
+        b = min(D[i, lab == k].mean() for k in ks if k != lab[i])
+        total += (b - a) / max(a, b, 1e-9)
+    return total / len(lab)
+
+
+def _best_split(E: np.ndarray, floor: float) -> np.ndarray | None:
+    """The clearest way to cut this group into voices (labels), or None if it's one voice."""
+    D = 1 - E @ E.T
+    best, best_lab = floor, None
+    for lab in _agglomerate(E):
+        ks, sizes = np.unique(lab, return_counts=True)
+        big = ks[sizes >= MIN_VOICE_LINES]
+        if not 2 <= len(big) <= 8:
+            continue
+        lab = lab.copy()
+        stray = ~np.isin(lab, big)          # a few odd lines: give them to the closest real group
+        if stray.any():
+            cents = np.stack([_unit(E[lab == k].sum(0)) for k in big])
+            lab[stray] = big[np.argmax(E[stray] @ cents.T, axis=1)]
+        sc = _silhouette(D, lab)
+        if sc > best:
+            best, best_lab = sc, lab
+    return best_lab
+
+
+def sort_voices(E: np.ndarray, floor: float = SPLIT_FLOOR, same: float = SAME_VOICE) -> list[np.ndarray]:
+    """Group voiceprints (unit rows) by person: keep splitting while a group clearly holds two voices,
+    then join groups that sound the same. Returns index arrays, one per person."""
+    def split(idx: np.ndarray, depth: int) -> list[np.ndarray]:
+        if len(idx) < 2 * MIN_VOICE_LINES or depth > 5:
+            return [idx]
+        lab = _best_split(E[idx], floor)
+        if lab is None:
+            return [idx]
+        return [g for k in np.unique(lab) for g in split(idx[lab == k], depth + 1)]
+
+    groups = split(np.arange(len(E)), 0)
+    merged = True
+    while merged and len(groups) > 1:
+        merged = False
+        cents = [_unit(E[g].sum(0)) for g in groups]
+        best = max(((float(cents[i] @ cents[j]), i, j) for i in range(len(groups))
+                    for j in range(i + 1, len(groups))), default=(0, 0, 0))
+        if best[0] >= same:
+            _, i, j = best
+            groups[i] = np.concatenate([groups[i], groups[j]])
+            del groups[j]
+            merged = True
+    return groups
 
 
 def _unit(v: np.ndarray) -> np.ndarray:
@@ -167,6 +256,13 @@ class SpeakerTracker:
         self._lock = threading.RLock()
         self.resolve: Callable[[str], str] = lambda name: name   # engine: heard/saved name -> attendee full name
         self.lines: dict[int, tuple[np.ndarray, str, int]] = {}   # caption id -> (voiceprint, channel, speaker)
+        self.secs: dict[int, float] = {}         # caption id -> seconds of audio
+        self.pinned: set[int] = set()            # lines you moved yourself: re-sorting leaves them alone
+        self.moves: list[tuple[int, int]] = []   # (caption id, new speaker) waiting to be shown
+        self._new_reliable: dict[str, int] = {}
+        self._resorted: set[str] = set()         # channels whose voices have been re-sorted at least once
+        self._resorting: set[str] = set()
+        self.background = False                  # the engine re-sorts in the background (captions never wait)
 
     # ---- identification ---------------------------------------------------
     def threshold(self, source: str) -> float:
@@ -231,7 +327,134 @@ class SpeakerTracker:
             sid = self._match(emb, commit, source, secs, need, len(audio))
             if commit and line_id is not None and sid is not None:
                 self.lines[line_id] = (emb, source, sid)     # so a line can be moved to someone else later
+                self.secs[line_id] = secs
+                if secs >= RESORT_MIN_S:
+                    n = self._new_reliable[source] = self._new_reliable.get(source, 0) + 1
+                    if n >= RESORT_EVERY and source not in self._resorting:
+                        self._new_reliable[source] = 0
+                        self._resorting.add(source)
+                        if self.background:
+                            threading.Thread(target=self._resort_bg, args=(source,), name="voices-resort",
+                                             daemon=True).start()
+                        else:
+                            self._resort_bg(source)
+                            sid = self.lines[line_id][2]
             return sid
+
+    def _resort_bg(self, channel: str) -> None:
+        try:
+            self.resort(channel)
+        except Exception:
+            log.exception("Re-sorting voices failed")
+        finally:
+            self._resorting.discard(channel)
+
+    def take_moves(self) -> list[tuple[int, int]]:
+        """Lines whose speaker changed since last asked (re-sorting): the engine relabels them."""
+        with self._lock:
+            out, self.moves = self.moves, []
+            return out
+
+    def resort(self, channel: str) -> int:
+        """Look at all of this channel's recent lines together and sort them by voice again.
+
+        Deciding line by line, one voice can slowly swallow everyone on a call (compressed call
+        audio makes people sound alike). Grouping all lines at once separates them much better.
+        Names stay with the group holding most of that person's lines; lines you moved stay put.
+        Returns how many lines moved."""
+        with self._lock:
+            ids = [lid for lid, (_, c, _) in self.lines.items()
+                   if c == channel and self.secs.get(lid, 0) >= RESORT_MIN_S][-RESORT_WINDOW:]
+            if len(ids) < 2 * MIN_VOICE_LINES:
+                return 0
+            E = np.stack([self.lines[l][0] for l in ids])
+        found = sort_voices(E)          # the slow part, without holding up identify()
+        with self._lock:
+            groups = [[ids[i] for i in g if ids[i] in self.lines] for g in found]
+            groups = [g for g in groups if g]
+            # Which speaker each group is: the one that already has most of its lines (yours count most).
+            first_line: dict[int, int] = {}          # each voice's earliest line: breaks ties, so ids stay put
+            for l, (_, c, s) in self.lines.items():
+                sp = self.root(s)
+                if c == channel and sp is not None and sp.id not in first_line:
+                    first_line[sp.id] = l
+            pairs = []
+            for gi, g in enumerate(groups):
+                votes: dict[int, float] = {}
+                for l in g:
+                    sp = self.root(self.lines[l][2])
+                    if sp is not None and sp.source != "mic-you":
+                        votes[sp.id] = (votes.get(sp.id, 0) + (5 if l in self.pinned else 1)
+                                        + (0.5 if first_line.get(sp.id) == l else 0))
+                pairs += [(v, gi, sid) for sid, v in votes.items()]
+            owner: dict[int, SessionSpeaker] = {}
+            used: set[int] = set()
+            for v, gi, sid in sorted(pairs, reverse=True):
+                if gi not in owner and sid not in used:
+                    owner[gi] = self.speakers[sid]
+                    used.add(sid)
+            for gi, g in enumerate(groups):
+                if gi in owner:
+                    continue
+                if len(g) >= MIN_VOICE_LINES and sum(self.secs[l] for l in g) >= 8:
+                    sp = SessionSpeaker(id=len(self.speakers) + 1, sum=np.sum([self.lines[l][0] for l in g], axis=0),
+                                        count=min(len(g), MAX_CENTROID_COUNT), channel=channel)
+                    self.speakers[sp.id] = sp
+                    owner[gi] = sp
+                    log.info("Re-sorting found a new voice on %s: %s (%d lines)", channel, sp.label, len(g))
+                    if not self._check_voicebook(sp):
+                        self.publish(sp.update_event())
+            kept = [gi for gi in owner]
+            if not kept:
+                return 0
+            cents = {gi: _unit(np.sum([self.lines[l][0] for l in groups[gi]], axis=0)) for gi in kept}
+            target: dict[int, SessionSpeaker] = {}
+            for gi, g in enumerate(groups):
+                to = gi if gi in owner else max(kept, key=lambda k: float(cents[k] @ _unit(
+                    np.sum([self.lines[l][0] for l in g], axis=0))))
+                for l in g:
+                    target[l] = owner[to]
+            # Short lines in the same stretch go to the closest voice, if clearly closer.
+            first = min(ids)
+            for l, (e, c, s) in self.lines.items():
+                if c == channel and l >= first and l not in target:
+                    cur = self.root(s)
+                    best = max(kept, key=lambda k: float(cents[k] @ e))
+                    cur_sim = float(cur.centroid @ e) if cur is not None and cur.count else -1
+                    if owner[best] is not cur and float(cents[best] @ e) > cur_sim + 0.03:
+                        target[l] = owner[best]
+            # Teach each voice its own lines only.
+            for gi, sp in owner.items():
+                embs = [self.lines[l][0] for l in groups[gi]]
+                sp.sum, sp.count = np.sum(embs, axis=0), min(len(embs), MAX_CENTROID_COUNT)
+            before = {l: self.root(self.lines[l][2]) for l in target}
+            moved = 0
+            for l, sp in target.items():
+                e, c, s = self.lines[l]
+                if l in self.pinned or self.root(s) is sp:
+                    continue
+                self.lines[l] = (e, c, sp.id)
+                self.moves.append((l, sp.id))
+                moved += 1
+            # A voice left with no lines was the same person as the one that took them.
+            winners = {sp.id for sp in owner.values()}
+            losers = {sp.id for sp in before.values() if sp is not None and sp.id not in winners
+                      and sp.source != "mic-you" and sp.merged_into is None}
+            for old_id in sorted(losers):
+                old = self.speakers[old_id]
+                if old.merged_into is not None or any(self.root(s) is old for _, c, s in self.lines.values()
+                                                      if c == channel):
+                    continue
+                took = Counter(target[l].id for l, b in before.items() if b is old)
+                if took:
+                    keep = self.speakers[took.most_common(1)[0][0]]
+                    keep_sum, keep_count = keep.sum, keep.count
+                    self.merge(old.id, keep.id, "re-sorted")
+                    keep.sum, keep.count = keep_sum, keep_count     # keep the clean voice
+            self._resorted.add(channel)
+            if moved:
+                log.info("Re-sorted %d %s lines into %d voices: %d lines moved", len(ids), channel, len(groups), moved)
+            return moved
 
     def _match(self, emb, commit: bool, source: str, secs: float, need: float, n_samples: int) -> int | None:
         audio_len = n_samples
@@ -277,6 +500,8 @@ class SpeakerTracker:
         if sp.count < 2:
             return
         need = min(self.threshold(sp.channel) + MERGE_MARGIN, 0.9)
+        if sp.channel in self._resorted:
+            need = SAME_VOICE      # re-sorting has told these voices apart: only merge clear twins
         for o in self._candidates(sp.channel):
             if o is sp or o.count < 2:
                 continue
@@ -396,6 +621,12 @@ class SpeakerTracker:
                 return []
             if old.name == name and old.status == "named":
                 return []
+            if old.status != "named" and not any(o.name == name and o.status == "named"
+                                                 for o in self._candidates(ch)):
+                # An unnamed voice (re-sorting already grouped it): it's all this person. Name it.
+                self.pinned.add(line_id)
+                self.set_name(old.id, name, "named", "you")
+                return []
             target = next((o for o in self._candidates(ch) if o.name == name and o.status == "named"), None)
             if target is None:
                 target = SessionSpeaker(id=len(self.speakers) + 1, sum=emb.copy(), channel=ch, name=name,
@@ -411,6 +642,7 @@ class SpeakerTracker:
                 co = _unit(sum(self.lines[l][0] for l in keep)) if keep != [line_id] else old.centroid
                 to_t = set(t_seed) | {l for l in others if float(self.lines[l][0] @ ct) > float(self.lines[l][0] @ co) + 0.02}
             moved = []
+            self.pinned.add(line_id)
             for lid in to_t:
                 e, c, s = self.lines[lid]
                 if self.root(s) is not target:

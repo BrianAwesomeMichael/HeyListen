@@ -168,12 +168,22 @@ class Suggester:
         mine = is_question_for_me(text, is_me, self.cfg.my_name, self.cfg.auto, self.i_just_spoke())
         if not mine and self.local is not None and not is_me and is_request(text) \
                 and re.search(r"\byou(r)?\b", text, re.I):
-            mine = self.local.is_for_me([(l.speaker, l.text) for l in self.recent_lines()[-6:]])
+            lines = [(l.speaker, l.text) for l in self.recent_lines()[-6:]]
+
+            def ask_local():       # in the background: captions never wait for the local model
+                if self.local.is_for_me(lines):
+                    self._asked()
+
+            threading.Thread(target=ask_local, name="is-for-me", daemon=True).start()
+            return
         if mine:
-            now = time.monotonic()
-            if now - self._last_auto >= self.cfg.min_gap_s:
-                self._last_auto = now
-                self.request("reply", "You were asked", fast=True)
+            self._asked()
+
+    def _asked(self) -> None:
+        now = time.monotonic()
+        if now - self._last_auto >= self.cfg.min_gap_s:
+            self._last_auto = now
+            self.request("reply", "You were asked", fast=True)
 
     def recent_lines(self) -> list[Line]:
         cutoff = time.monotonic() - self.cfg.context_s

@@ -100,8 +100,13 @@ class WhisperRunner:
         self.device_desc = ""
         self.model_name = ""
         self.hotwords = ""   # names Whisper should prefer, e.g. "Jaymi Dr. Patel"
+        self._load_lock = threading.Lock()
 
     def load(self, emit_status: Callable[[Status], None]) -> None:
+        with self._load_lock:        # the reminder may be loading it already: wait for that
+            self._load(emit_status)
+
+    def _load(self, emit_status: Callable[[Status], None]) -> None:
         if self.model is not None:   # already loaded (the tray app reuses one model across meetings)
             return
         add_cuda_dll_dirs()
@@ -120,7 +125,7 @@ class WhisperRunner:
 
         last_err: Exception | None = None
         for device, compute_type, model_name in attempts:
-            emit_status(Status("loading", f"Loading {model_name} on {device}â€¦"))
+            emit_status(Status("loading", f"Loading {model_name} on {device}…"))
             try:
                 # Two workers so mic and system audio can transcribe at the same time.
                 model = WhisperModel(model_name, device=device, compute_type=compute_type, num_workers=2)
