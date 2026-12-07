@@ -465,8 +465,11 @@ class Engine:
                     sid = self.speakers.identify(audio, commit=True, source=event.source, line_id=event.id)
                     event = dataclasses.replace(event, speaker_id=sid)
                     for lid, new in self.speakers.take_moves():     # voices re-sorted: relabel earlier lines
+                        if lid == event.id:
+                            event = dataclasses.replace(event, speaker_id=new)
+                            continue
                         cap = self._captions.get(lid)
-                        if cap is not None and lid != event.id:
+                        if cap is not None:
                             self._publish(dataclasses.replace(cap, speaker_id=new))
                 except Exception:
                     log.exception("Speaker identification failed")
@@ -634,6 +637,10 @@ class Engine:
         for tr in self.transcribers:
             tr.stop()
         if self.speakers is not None:
+            for lid, new in self.speakers.take_moves():      # a last re-sort after the last line
+                cap = self._captions.get(lid)
+                if cap is not None:
+                    self._publish(dataclasses.replace(cap, speaker_id=new))
             try:
                 self.speakers.finish_session()
             except Exception:

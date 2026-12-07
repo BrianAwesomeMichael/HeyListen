@@ -431,8 +431,12 @@ class SpeakerTracker:
             moved = 0
             for l, sp in target.items():
                 e, c, s = self.lines[l]
-                if l in self.pinned or self.root(s) is sp:
+                cur = self.root(s)
+                if l in self.pinned or cur is sp:
                     continue
+                if cur is not None and (cur.source == "you" and cur.status == "named" or
+                                        cur.status == sp.status == "named" and cur.name != sp.name):
+                    continue        # a named person's lines don't move to someone else with another name
                 self.lines[l] = (e, c, sp.id)
                 self.moves.append((l, sp.id))
                 moved += 1
@@ -448,6 +452,8 @@ class SpeakerTracker:
                 took = Counter(target[l].id for l, b in before.items() if b is old)
                 if took:
                     keep = self.speakers[took.most_common(1)[0][0]]
+                    if old.source == "you" or (old.status == keep.status == "named" and old.name != keep.name):
+                        continue
                     keep_sum, keep_count = keep.sum, keep.count
                     self.merge(old.id, keep.id, "re-sorted")
                     keep.sum, keep.count = keep_sum, keep_count     # keep the clean voice
@@ -648,6 +654,7 @@ class SpeakerTracker:
                 if self.root(s) is not target:
                     self.lines[lid] = (e, c, target.id)
                     moved.append((lid, target.id))
+                self.pinned.add(lid)
             rest = [self.lines[l][0] for l in members if l not in to_t]
             if rest:
                 old.sum, old.count = np.sum(rest, axis=0), min(len(rest), MAX_CENTROID_COUNT)
