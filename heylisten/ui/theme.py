@@ -17,10 +17,15 @@ TERM = "#F2B35E"
 ERROR = "#F28B82"
 PILL = "#23272F"
 
-FONT_FAMILY = '"Inter", "Segoe UI", system-ui, sans-serif'
+import sys
+
+# macOS: no font-family at all, so Qt uses the system font (San Francisco) without searching for
+# missing families first (that search cost ~180 ms at startup).
+FONT_FAMILY = "" if sys.platform == "darwin" else '"Inter", "Segoe UI", system-ui, sans-serif'
+_FONT_RULE = f"font-family: {FONT_FAMILY}; " if FONT_FAMILY else ""
 
 STYLESHEET = f"""
-QWidget {{ background: {BG}; color: {TEXT}; font-family: {FONT_FAMILY}; font-size: 13px; }}
+QWidget {{ background: {BG}; color: {TEXT}; {_FONT_RULE}font-size: 13px; }}
 #Header, #Footer {{ background: {BAR}; }}
 #Header {{ border-bottom: 1px solid {BORDER}; }}
 #Footer {{ border-top: 1px solid {BORDER}; }}

@@ -24,7 +24,7 @@ Design mockups: https://claude.ai/artifact/GLCorv9CQqjHr43ofko695 (live view and
 ## Hardware
 
 - Main PC: RTX 4080 (16 GB), 128 GB RAM. Test PC: RTX 5080 (16 GB), 64 GB RAM.
-- Later: laptop or Mac. Use smaller models there. Apple Silicon runs Whisper and Ollama well.
+- Mac: Apple Silicon (MLX Whisper large-v3-turbo on the GPU, Ollama works well), macOS 14.2+. See "On a Mac" below.
 
 ## Architecture
 
@@ -45,7 +45,7 @@ UI: always-on-top overlay window subscribed to the transcript stream
 
 ### Components
 
-- **Audio capture:** two sources, each with its own VAD and caption stream, sharing one Whisper model. (1) Microphone, for in-room speech. (2) System loopback, for call audio: WASAPI loopback via `soundcard` on Windows; on macOS use a virtual device such as BlackHole. When both are on and the call plays through speakers, the mic's copy of a line that also arrived as call audio is dropped (text similarity within 8 s).
+- **Audio capture:** two sources, each with its own VAD and caption stream, sharing one Whisper model. (1) Microphone, for in-room speech. (2) System loopback, for call audio: WASAPI loopback via `soundcard` on Windows; on macOS a Core Audio process tap (the `heylisten-syscap` helper), or a virtual device such as BlackHole. When both are on and the call plays through speakers, the mic's copy of a line that also arrived as call audio is dropped (text similarity within 8 s).
 - **Speech to text:** `faster-whisper` with large-v3-turbo on the desktop, a smaller model on the laptop. Use voice activity detection (Silero VAD) and stream in short chunks.
 - **Speaker identification:** a voice embedding (WeSpeaker ResNet34, ONNX via `sherpa-onnx`, CPU, ~50 ms per line) for each finished line; lines are grouped into session speakers by cosine similarity. Saved voiceprints of named people (`voices.json` in the local data folder, outside Dropbox) are matched so people are recognized in later meetings. Unknown voices show "Speaker N"; clicking assigns a name. Names are also guessed from speech: "I'm Jaymi" names the voice; after "Hey Jaymi…", the next different voice to answer is shown as "Jaymi?" until it happens again or is confirmed. Known names are passed to Whisper so it spells them consistently. Limit: one speaker per line; overlapping speech inside a line is not split (pyannote could add that later).
 - **Translation:** detect language per segment. Translate with a local model through Ollama (a 14B-class model fits in 16 GB VRAM). Show English by default, with an Original toggle.
@@ -129,6 +129,43 @@ python -m heylisten --console               # captions in the terminal, with per
 python -m heylisten --console --system-file call.wav   # replay a 16-bit WAV as call audio
 pytest
 ```
+
+### On a Mac
+
+Needs macOS 14.2 or newer (for system audio without extra software) and the Xcode command line
+tools (`xcode-select --install`). Apple Silicon runs Whisper on its GPU through MLX; Intel Macs use the
+CPU with a smaller model. About 4 GB of disk: 3 GB of packages, ~350 MB of models on first run.
+
+```bash
+./mac/setup.sh          # Python env in ~/venvs/heylisten, the system-audio helper, ~/Applications/HeyListen.app
+```
+
+Then open **HeyListen** from Applications or Spotlight. It lives in the menu bar (the H icon) and shows
+in the Dock only while one of its windows is open. Everything in the list above works with
+`~/venvs/heylisten/bin/python -m heylisten …` too. What is different on a Mac:
+
+- **Permissions:** the first time it listens, macOS asks for the Microphone and for System Audio Recording
+  (the other side of a call). If you said no: System Settings ▸ Privacy & Security ▸ Microphone /
+  Screen & System Audio Recording ▸ HeyListen.
+- **System audio:** captured by `heylisten-syscap`, a small Swift helper using a Core Audio process tap
+  (`mac/syscap/`). Nothing is installed in the system and nothing is written to disk. To use BlackHole
+  or another virtual device instead, set `[audio] system_device = "BlackHole"`.
+- **Speed (M1 Pro):** two Whisper models share the GPU. The words shown while someone talks come from
+  base.en, updated every 0.25 s and ~0.1 s behind the speaker; each finished line is written by
+  small.en (4-bit), ~0.9 s after the speaker pauses. For more accurate lines (rare terms, accents) at
+  about twice the delay, set `[stt] mlx_model = "mlx-community/whisper-large-v3-turbo-q4"`.
+- **Messages and reminders:** reminder cards and short messages appear at the screen's corner even while
+  another app is in front (macOS doesn't show notifications from a Python process, so HeyListen draws its own).
+- **Hotkey:** ⌃⇧Space (Control-Shift-Space) asks Claude about the last minute, from any app.
+- **Screenshots:** ⌘⇧4 / ⌘⇧5 files from your screenshot folder (Desktop unless you moved it), and
+  ⌃⌘⇧4 copies, are kept with the meeting's notes.
+- **Start at login:** Settings ▸ Start at login (or `--install-startup`) adds a LaunchAgent,
+  `~/Library/LaunchAgents/com.heylisten.app.plist`.
+- **Keys:** the Claude key and ClickUp token are kept in your login Keychain. Private data is in
+  `~/Library/Application Support/HeyListen`; notes go to Dropbox if it is installed, else `~/Documents/Meeting Notes`.
+- **Captions window:** floats over full-screen Zoom / Teams / Meet and follows you to every Space.
+- **Updating:** `git pull` is enough (the app runs this folder's code). Run `mac/build_app.sh` again after
+  moving the folder; macOS then asks for the permissions again, because the app is signed on this Mac.
 
 Connect Google Calendar: home window > Settings (or tray icon > Settings…). Paste the calendar's secret
 address (Google Calendar > Settings > your calendar > Integrate calendar > "Secret address in iCal format"),

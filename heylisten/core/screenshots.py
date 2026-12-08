@@ -1,5 +1,5 @@
 """Screenshots and screen recordings you took during a meeting (Win+Shift+S,
-PrtScn, Snipping Tool recordings) are copied next to the notes when it ends,
+PrtScn, Snipping Tool recordings; on a Mac ⌘⇧3/4/5) are copied next to the notes when it ends,
 so they are kept with the meeting even if nobody shares the slides."""
 
 from __future__ import annotations
@@ -40,9 +40,10 @@ def _known_folder(guid: str) -> Path | None:
 
 
 def screenshot_folders(extra: list[str] | None = None) -> list[Path]:
-    """Where Windows (and Dropbox / OneDrive) put screenshots and screen recordings."""
+    """Where Windows or macOS (and Dropbox / OneDrive) put screenshots and screen recordings."""
     home = Path.home()
-    cands = [_known_folder(FOLDERID_SCREENSHOTS)]
+    from ..macos import screenshot_folder
+    cands = [_known_folder(FOLDERID_SCREENSHOTS), screenshot_folder()]
     videos = _known_folder(FOLDERID_VIDEOS)
     if videos:
         cands.append(videos / "Screen Recordings")

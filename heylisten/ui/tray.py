@@ -5,11 +5,12 @@ captions window when you start listening."""
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QRect, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QObject, QRect, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QGuiApplication, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QFileDialog, QHBoxLayout, QInputDialog, QLabel, QMenu, QPushButton, QSystemTrayIcon,
@@ -42,11 +43,61 @@ def app_icon(listening: bool = False) -> QIcon:
     p.setPen(Qt.NoPen)
     p.drawEllipse(4, 4, 56, 56)
     p.setPen(QColor(theme.ON_ACCENT if listening else theme.TEXT))
-    f = QFont("Segoe UI", 22, QFont.Bold)
+    f = QFont("Helvetica Neue" if sys.platform == "darwin" else "Segoe UI", 22, QFont.Bold)
     p.setFont(f)
     p.drawText(QRect(0, 0, 64, 64), Qt.AlignCenter, "H")
     p.end()
     return QIcon(pm)
+
+
+def tray_icon(listening: bool = False) -> QIcon:
+    """The tray icon. On a Mac, the idle icon is a black-and-clear template that macOS tints
+    for a light or dark menu bar; while listening it is the teal dot."""
+    if sys.platform != "darwin" or listening:
+        return app_icon(listening)
+    pm = QPixmap(44, 44)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    pen = p.pen()
+    pen.setColor(QColor("black"))
+    pen.setWidth(4)
+    p.setPen(pen)
+    p.drawEllipse(4, 4, 36, 36)
+    p.setFont(QFont("Helvetica Neue", 17, QFont.Bold))
+    p.drawText(QRect(0, 0, 44, 44), Qt.AlignCenter, "H")
+    p.end()
+    icon = QIcon(pm)
+    icon.setIsMask(True)
+    return icon
+
+
+class DockIcon(QObject):
+    """macOS: HeyListen lives in the menu bar. It shows in the Dock (and Cmd+Tab) only
+    while one of its windows is open, like other menu bar apps."""
+
+    def __init__(self, app: QApplication):
+        super().__init__(app)
+        self.app = app
+        self.visible: bool | None = None
+        self._timer = QTimer(self, singleShot=True, interval=150)
+        self._timer.timeout.connect(self.update)
+        app.installEventFilter(self)
+        self.update()
+
+    def eventFilter(self, obj, event):
+        if event.type() in (QEvent.Show, QEvent.Hide, QEvent.Close) and isinstance(obj, QWidget) and obj.isWindow():
+            self._timer.start()
+        return False
+
+    def update(self) -> None:
+        from ..macos import set_dock_icon_visible
+
+        want = any(w.isVisible() and w.windowType() not in (Qt.Tool, Qt.Popup, Qt.ToolTip, Qt.SplashScreen)
+                   for w in self.app.topLevelWidgets())
+        if want != self.visible:
+            self.visible = want
+            set_dock_icon_visible(want)
 
 
 def minutes_until(m: Meeting, now: datetime) -> float:
@@ -60,6 +111,8 @@ class ReminderCard(QWidget):
         super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WA_MacAlwaysShowToolWindow)   # macOS hides tool windows of apps not in front
+        self.setAttribute(Qt.WA_TranslucentBackground)     # only the rounded card shows
         self.setStyleSheet(theme.STYLESHEET + f"#Card {{ background:{theme.BAR}; border:1px solid {theme.BORDER};"
                            f" border-radius:12px; }}")
         outer = QVBoxLayout(self)
@@ -119,6 +172,58 @@ class ReminderCard(QWidget):
             QTimer.singleShot(auto_hide_s * 1000, self.close)
 
 
+class Toast(QWidget):
+    """macOS: a short message card at the top right, where notifications appear. macOS drops
+    notifications from a process that isn't an app bundle, and Python isn't one."""
+
+    shown: list["Toast"] = []
+
+    def __init__(self, title: str, message: str, warning: bool = False, ms: int = 6000):
+        super().__init__(None, Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WA_DeleteOnClose)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WA_MacAlwaysShowToolWindow)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setStyleSheet(theme.STYLESHEET + f"#Card {{ background:{theme.BAR}; border:1px solid "
+                           f"{theme.ERROR if warning else theme.BORDER}; border-radius:12px; }}")
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        card = QWidget(objectName="Card")
+        outer.addWidget(card)
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(16, 12, 16, 12)
+        lay.setSpacing(2)
+        head = QLabel(title, objectName="Title")
+        head.setWordWrap(True)
+        lay.addWidget(head)
+        if message:
+            body = QLabel(message, objectName="Subtitle")
+            body.setWordWrap(True)
+            lay.addWidget(body)
+        self.setFixedWidth(340)
+        self.adjustSize()
+        Toast.shown = [t for t in Toast.shown if _alive(t)]
+        screen = QGuiApplication.primaryScreen().availableGeometry()
+        y = screen.top() + 12 + sum(t.height() + 8 for t in Toast.shown)
+        self.move(screen.right() - self.width() - 12, y)
+        Toast.shown.append(self)
+        QTimer.singleShot(max(2500, ms), self.close)
+
+    def mousePressEvent(self, e):
+        self.close()
+
+
+class MacTrayIcon(QSystemTrayIcon):
+    """The tray icon, with showMessage() as a Toast (see Toast)."""
+
+    def showMessage(self, title, message="", icon=QSystemTrayIcon.Information, msecs=6000):
+        try:
+            warning = icon in (QSystemTrayIcon.Warning, QSystemTrayIcon.Critical)
+        except TypeError:   # the QIcon overload
+            warning = False
+        Toast(title, message, warning, msecs).show()
+
+
 class TrayApp(QObject):
     refreshed = Signal()
     jobs_synced = Signal(str)
@@ -155,7 +260,7 @@ class TrayApp(QObject):
         self._listen_when_ready = start == "listen"
         self._told_hidden = False
 
-        self.tray = QSystemTrayIcon(app_icon(), self)
+        self.tray = (MacTrayIcon if sys.platform == "darwin" else QSystemTrayIcon)(tray_icon(), self)
         self.tray.setToolTip("HeyListen")
         self.menu = QMenu()
         self.menu.setStyleSheet(theme.STYLESHEET)
@@ -541,14 +646,14 @@ class TrayApp(QObject):
         self.window = MainWindow(self.config, self.engine, on_closed=self.on_window_closed)
         self.window.show()
         self.engine.start_async()
-        self.tray.setIcon(app_icon(listening=True))
+        self.tray.setIcon(tray_icon(listening=True))
         self.build_menu()
 
     def on_window_closed(self) -> None:
         ended = self.engine
         self.engine = None
         self.window = None
-        self.tray.setIcon(app_icon())
+        self.tray.setIcon(tray_icon())
         if ended is not None and ended.transcript:
             self.last_engine = ended
         self.build_menu()
@@ -678,9 +783,17 @@ def _alive(w: QWidget) -> bool:
 
 def run_tray(config: Config, config_path: Path | None = None, start: str = "show", single=None) -> int:
     """start: show (open the home window), background (tray only), listen, settings."""
+    if sys.platform == "darwin":
+        from ..macos import set_app_name
+        set_app_name("HeyListen")      # before Qt starts Cocoa: the menu bar shows this name
     app = QApplication.instance() or QApplication([])
     app.setQuitOnLastWindowClosed(False)
     app.setApplicationName("HeyListen")
+    app.setWindowIcon(app_icon())
+    if sys.platform == "darwin":
+        from ..macos import set_dock_name
+        set_dock_name("HeyListen")
+        app._dock_icon = DockIcon(app)   # kept alive with the app
     if not QSystemTrayIcon.isSystemTrayAvailable():
         log.error("No system tray available")
         return 1

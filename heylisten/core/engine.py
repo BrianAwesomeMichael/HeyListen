@@ -61,6 +61,9 @@ def build_sources(config: Config) -> list:
 def _log_gpu_memory() -> None:
     """For the log: how full the graphics card is (a full card makes the local model crawl)."""
     import subprocess
+    import sys
+    if sys.platform == "darwin":   # no NVIDIA card on a Mac; don't start a process to find that out
+        return
     try:
         out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used,memory.total", "--format=csv,noheader,nounits"],
                              capture_output=True, text=True, timeout=5,
@@ -351,7 +354,7 @@ class Engine:
 
     def ideas_now(self, kind: str = "join in") -> None:
         """You asked: something to say now, or small talk."""
-        self.ideas.request(kind, "Small talk" if kind == "small talk" else "Asked by you")
+        self.ideas.request(kind, "Small talk" if kind == "small talk" else "Asked by you", asked=True)
 
     def suggest(self, mode: str = "reply", reason: str = "Asked by you") -> None:
         self.suggester.request(mode, reason)

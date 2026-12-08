@@ -7,6 +7,8 @@ import logging
 import socket
 import urllib.error
 
+from ..osnames import OS_NAME
+
 MAX_LEN = 140
 
 
@@ -35,7 +37,7 @@ def friendly(exc: BaseException, what: str = "") -> str:
             return ("That address didn't give back a calendar. Use the \"Secret address in iCal format\" "
                     "(it ends in .ics), not the public, embed or share link.")
     if isinstance(exc, PermissionError):
-        return "Windows blocked access to a file (Dropbox or another app may have it open). It will retry."
+        return f"{OS_NAME} blocked access to a file (Dropbox or another app may have it open). It will retry."
     if isinstance(exc, (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError)):
         return "Couldn't connect. Check your internet connection."
     if "cuda" in msg.lower() or "cudnn" in msg.lower() or "cublas" in msg.lower():

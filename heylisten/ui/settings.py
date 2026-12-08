@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import startup
+from ..osnames import ON_THIS_COMPUTER, PASSWORD_STORE, START_AT_LOGIN_LONG, THIS_COMPUTER
 from ..config import Config, dropbox_folder, documents_folder, save_local_settings
 from ..core.credentials import KEYS_URL, check_key, delete_key, get_key, mask, set_key
 from ..core.llm import Claude
@@ -75,7 +76,7 @@ class ClaudeSignIn(QDialog):
         lay.addWidget(self.key)
         self.status = _help("")
         lay.addWidget(self.status)
-        lay.addWidget(_help("The key is stored in Windows Credential Manager on this PC, not in a file."))
+        lay.addWidget(_help(f"The key is stored in {PASSWORD_STORE} on {THIS_COMPUTER}, not in a file."))
         buttons = QHBoxLayout()
         buttons.addStretch()
         cancel = QPushButton("Cancel")
@@ -107,7 +108,7 @@ class ClaudeSignIn(QDialog):
             key = "".join(self.key.text().split())
             stored = set_key(key)
             if not stored:
-                self.status.setText("Connected, but this PC has no password store: you'll need to sign in "
+                self.status.setText(f"Connected, but {THIS_COMPUTER} has no password store: you'll need to sign in "
                                     "again next time.")
             self.accept()
             return
@@ -200,7 +201,7 @@ class SettingsDialog(QDialog):
         lay.addLayout(row)
         self._update_claude()
         local = config.suggestions.local_model
-        self.local_only = QCheckBox(f"Use only the model on this PC{f' ({local})' if local else ''}: "
+        self.local_only = QCheckBox(f"Use only the model {ON_THIS_COMPUTER}{f' ({local})' if local else ''}: "
                                     "no Claude, no cost")
         self.local_only.setToolTip("Replies, the wrap-up summary and to-dos, the performance review and term "
                                    "definitions all run on the local model. Free and private, a little less "
@@ -235,8 +236,8 @@ class SettingsDialog(QDialog):
             "Your jobs come from ClickUp (one list per job, like <i>ACM101 - Lobby Video Wall</i>), so after a "
             "meeting you pick the job and its notes go in that client's folder. Your to-dos can be added there as "
             "tasks. To connect: in ClickUp click your avatar → <b>Settings</b> → <b>Apps</b> → <b>Generate</b> "
-            "an API token, copy it and paste it here. It is kept in Windows' password store, not in a file. "
-            "Only job names and the tasks you send go between ClickUp and this PC."))
+            f"an API token, copy it and paste it here. It is kept in {PASSWORD_STORE}, not in a file. "
+            f"Only job names and the tasks you send go between ClickUp and {THIS_COMPUTER}."))
         row = QHBoxLayout()
         from ..core import credentials
         self.cu_token = QLineEdit(placeholderText="pk_…  (paste your ClickUp API token)")
@@ -293,9 +294,9 @@ class SettingsDialog(QDialog):
         row.addWidget(browse)
         lay.addLayout(row)
         lay.addWidget(_help("Each client gets its own folder inside this one, with a folder per job."))
-        self.startup = QCheckBox("Start HeyListen when Windows starts (quietly, in the tray)")
-        self.startup.setChecked((startup.startup_folder() / startup.SHORTCUT).exists()
-                                if os.environ.get("APPDATA") else False)
+        self.startup = QCheckBox(START_AT_LOGIN_LONG)
+        self.startup.setChecked(startup.is_installed())
+        self.startup.setEnabled(startup.supported())
         lay.addWidget(self.startup)
         lay.addStretch()
 
@@ -345,7 +346,7 @@ class SettingsDialog(QDialog):
             if ok:
                 from ..core import credentials
                 if not credentials.set_secret(credentials.CLICKUP, token):
-                    ok, msg = False, "Couldn't save the token in the Windows password store."
+                    ok, msg = False, f"Couldn't save the token in {PASSWORD_STORE}."
             self._cu_result.done.emit(("✓ " if ok else "✗ ") + msg, ok)
 
         threading.Thread(target=work, daemon=True).start()
@@ -470,8 +471,8 @@ class SettingsDialog(QDialog):
         if self.config.cloud.api_key and get_key():
             updates["cloud"]["api_key"] = ""     # moved to the password store: take it out of the file
         save_local_settings(updates, self.config_path)
-        if os.environ.get("APPDATA"):
-            installed = (startup.startup_folder() / startup.SHORTCUT).exists()
+        if startup.supported():
+            installed = startup.is_installed()
             try:
                 if self.startup.isChecked():
                     startup.install()   # (re)write it, so an older shortcut gets the current options

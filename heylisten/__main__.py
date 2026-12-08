@@ -19,7 +19,7 @@ from .config import load_config
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="heylisten", description="Live meeting captions, on this PC only.")
+    p = argparse.ArgumentParser(prog="heylisten", description="Live meeting captions, on this computer only.")
     p.add_argument("--config", type=Path, help="path to config.toml")
     p.add_argument("--listen", action="store_true", help="open the captions window and listen now")
     p.add_argument("--background", action="store_true", help="start in the tray without opening the home window")
@@ -28,8 +28,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--calendar", action="store_true", help="list the meetings HeyListen sees, with clients, and exit")
     p.add_argument("--ics", help="use this iCal file or URL as the calendar (overrides config)")
     p.add_argument("--connect-google", action="store_true", help="sign in to Google Calendar (OAuth) and exit")
-    p.add_argument("--install-startup", action="store_true", help="start HeyListen in the tray when Windows starts")
-    p.add_argument("--uninstall-startup", action="store_true", help="stop starting HeyListen with Windows")
+    p.add_argument("--install-startup", action="store_true", help="start HeyListen in the tray (menu bar) when you sign in")
+    p.add_argument("--uninstall-startup", action="store_true", help="stop starting HeyListen when you sign in")
     p.add_argument("--sources", help="audio to listen to: mic, system, or mic,system (default from config)")
     p.add_argument("--file", help="replay a 16-bit WAV as if it were the mic (testing)")
     p.add_argument("--system-file", help="replay a 16-bit WAV as if it were meeting audio (testing)")
@@ -37,7 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-notes", action="store_true", help="do not save notes for this run")
     p.add_argument("--list-devices", action="store_true", help="list microphones and speakers and exit")
     p.add_argument("--model", help="override stt.model")
-    p.add_argument("--device", choices=["auto", "cuda", "cpu"], help="override stt.device")
+    p.add_argument("--device", choices=["auto", "cuda", "cpu", "mlx"], help="override stt.device")
     p.add_argument("--no-live", action="store_true", help="only show a line once it is finished")
     p.add_argument("--no-split", action="store_true", help="only start a new line after a pause")
     p.add_argument("--suggest-after", type=float, metavar="SECONDS",

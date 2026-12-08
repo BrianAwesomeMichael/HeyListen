@@ -21,6 +21,7 @@ from . import theme
 from .rate import Thumbs
 from .review import ReviewPanel, engine_title
 from .tasks import default_due, pick_date
+from ..osnames import ON_THIS_COMPUTER
 
 log = logging.getLogger(__name__)
 
@@ -39,7 +40,7 @@ class SuggestionRow(QFrame):
         lay.setSpacing(6)
         heard = s.get("heard") or []
         if heard:
-            who = {"local": "on this PC", "claude": "Claude"}.get(s.get("source", ""), "")
+            who = {"local": ON_THIS_COMPUTER, "claude": "Claude"}.get(s.get("source", ""), "")
             h = QLabel(f"{s.get('at', '')}{'  ·  ' + who if who else ''}  ·  Heard: “{heard[-1]}”",
                        objectName="Subtitle")
             h.setWordWrap(True)

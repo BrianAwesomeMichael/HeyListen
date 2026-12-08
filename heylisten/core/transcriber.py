@@ -91,6 +91,66 @@ def last_sentence_end(words: list[Word]) -> int | None:
     return None
 
 
+def mlx_available() -> bool:
+    """Apple Silicon with mlx-whisper installed (pip install -e ".[mac]")."""
+    import platform
+    import sys
+
+    if sys.platform != "darwin" or platform.machine() != "arm64":
+        return False
+    import importlib.util
+    return importlib.util.find_spec("mlx_whisper") is not None
+
+
+class _Segment(NamedTuple):
+    text: str
+    no_speech_prob: float
+    words: list
+
+
+class _Info(NamedTuple):
+    language: str | None
+
+
+class _MlxWord(NamedTuple):   # faster-whisper's word shape
+    word: str
+    start: float
+    end: float
+
+
+class MlxWhisper:
+    """Whisper on the Apple Silicon GPU (mlx-whisper), with the same transcribe() shape as
+    faster-whisper's WhisperModel. Every call runs on one thread of its own: MLX streams
+    belong to a thread, and the mic and system audio take turns on the one GPU anyway."""
+
+    _pool = None   # one thread for every MLX model: they share the GPU and MLX streams belong to a thread
+
+    def __init__(self, repo: str):
+        from concurrent.futures import ThreadPoolExecutor
+
+        self.repo = repo
+        if MlxWhisper._pool is None:
+            MlxWhisper._pool = ThreadPoolExecutor(1, thread_name_prefix="mlx-whisper")
+
+    def _run(self, audio, language, word_timestamps, initial_prompt):
+        import mlx_whisper
+
+        return mlx_whisper.transcribe(
+            audio, path_or_hf_repo=self.repo, language=language, word_timestamps=word_timestamps,
+            condition_on_previous_text=False, initial_prompt=initial_prompt or None,
+            temperature=0.0, verbose=None)
+
+    def transcribe(self, audio, language=None, word_timestamps=False, hotwords=None, **_ignored):
+        result = self._pool.submit(self._run, audio.astype(np.float32, copy=False), language,
+                                   word_timestamps, hotwords).result()
+        segments = [
+            _Segment(seg.get("text", ""), float(seg.get("no_speech_prob", 0.0)),
+                     [_MlxWord(w["word"], float(w["start"]), float(w["end"])) for w in seg.get("words") or []])
+            for seg in result.get("segments", [])
+        ]
+        return segments, _Info(result.get("language"))
+
+
 class WhisperRunner:
     """One Whisper model shared by every audio source (mic, system audio)."""
 
@@ -100,6 +160,7 @@ class WhisperRunner:
         self.device_desc = ""
         self.model_name = ""
         self.hotwords = ""   # names Whisper should prefer, e.g. "Jaymi Dr. Patel"
+        self.live_model = None   # optional small model for the words shown while someone talks (Mac: base.en)
         self._load_lock = threading.Lock()
 
     def load(self, emit_status: Callable[[Status], None]) -> None:
@@ -109,11 +170,40 @@ class WhisperRunner:
     def _load(self, emit_status: Callable[[Status], None]) -> None:
         if self.model is not None:   # already loaded (the tray app reuses one model across meetings)
             return
+        want = self.stt.device
+        if want == "mlx" or (want == "auto" and mlx_available()):
+            short = self.stt.mlx_model.rsplit("/", 1)[-1]
+            emit_status(Status("loading", f"Loading {short} on the GPU (MLX)…"))
+            try:
+                model = MlxWhisper(self.stt.mlx_model)
+                list(model.transcribe(np.zeros(SR, np.float32), language="en")[0])   # downloads + warms up
+                live = None
+                live_repo = self.stt.mlx_live_model
+                if live_repo and ".en" in live_repo.rsplit("/", 1)[-1] and self.stt.language not in ("", "en"):
+                    live_repo = ""   # an English-only model can't show other languages
+                if live_repo and live_repo != self.stt.mlx_model:
+                    emit_status(Status("loading", "Loading the live-captions model…"))
+                    try:
+                        live = MlxWhisper(live_repo)
+                        list(live.transcribe(np.zeros(SR, np.float32), language="en", word_timestamps=True)[0])
+                    except Exception as exc:
+                        log.warning("Live-captions model %s unavailable, using %s for everything: %s",
+                                    live_repo, short, exc)
+                        live = None
+                self.model, self.live_model, self.device_desc, self.model_name = model, live, "mlx gpu", short
+                log.info("Whisper %s loaded on the Apple GPU (MLX)%s", self.stt.mlx_model,
+                         f", live captions with {live_repo}" if live else "")
+                return
+            except Exception as exc:
+                if want == "mlx":
+                    raise RuntimeError(f"Could not load Whisper with MLX: {exc}") from exc
+                log.warning("Could not load %s with MLX, using faster-whisper on the CPU: %s",
+                            self.stt.mlx_model, exc)
+
         add_cuda_dll_dirs()
         import ctranslate2
         from faster_whisper import WhisperModel
 
-        want = self.stt.device
         use_cuda = want == "cuda" or (want == "auto" and ctranslate2.get_cuda_device_count() > 0)
         attempts = []
         if use_cuda:
@@ -141,9 +231,13 @@ class WhisperRunner:
                 last_err = exc
         raise RuntimeError(f"Could not load a Whisper model: {last_err}")
 
-    def transcribe(self, audio: np.ndarray, with_words: bool = False) -> tuple[str, str | None, float, list[Word]]:
+    def transcribe(self, audio: np.ndarray, with_words: bool = False, live: bool = False
+                   ) -> tuple[str, str | None, float, list[Word]]:
+        """live: for the words shown while someone is still talking; uses the small live model
+        when there is one. Finished lines always use the main model."""
         t0 = time.perf_counter()
-        segments, info = self.model.transcribe(
+        model = self.live_model if live and self.live_model is not None else self.model
+        segments, info = model.transcribe(
             audio,
             language=self.stt.language or None,
             beam_size=self.stt.beam_size,
@@ -177,8 +271,14 @@ class StreamingTranscriber:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
-    def _transcribe(self, audio: np.ndarray, with_words: bool = False):
+    def _transcribe(self, audio: np.ndarray, with_words: bool = False, live: bool = False):
+        if live:
+            return self.runner.transcribe(audio, with_words, live=True)
         return self.runner.transcribe(audio, with_words)
+
+    @property
+    def _two_models(self) -> bool:
+        return getattr(self.runner, "live_model", None) is not None
 
     # ---- streaming loop -------------------------------------------------
     def feed(self, block: np.ndarray) -> None:
@@ -273,11 +373,13 @@ class StreamingTranscriber:
             # find finished sentences when the speaker does not pause.
             if not (self.seg.live_partials or self.seg.split_sentences):
                 continue
-            grew = len(pending) - last_partial_len >= int(0.3 * SR)
+            grew = len(pending) - last_partial_len >= int((0.2 if self._two_models else 0.3) * SR)
             long_enough = len(pending) >= int(MIN_PARTIAL_S * SR)  # tiny clips make Whisper guess
-            if not (now - last_partial >= self.seg.partial_interval_s and grew and long_enough):
+            # With a small live model a pass takes ~0.15 s, so the live words can update twice as often.
+            interval = min(self.seg.partial_interval_s, 0.25) if self._two_models else self.seg.partial_interval_s
+            if not (now - last_partial >= interval and grew and long_enough):
                 continue
-            text, lang, compute, words = self._transcribe(pending, with_words=self.seg.split_sentences)
+            text, lang, compute, words = self._transcribe(pending, with_words=self.seg.split_sentences, live=True)
             last_partial = time.monotonic()
             last_partial_len = len(pending)
 
@@ -289,6 +391,9 @@ class StreamingTranscriber:
                 if sentence and sentence == prev_sentence:
                     gap_mid = (words[b].end + words[b + 1].start) / 2
                     cut = min(len(pending), max(1, int(gap_mid * SR)))
+                    if self._two_models:   # the live model found the break; the main model writes the line
+                        final_text, lang, compute, _ = self._transcribe(pending[:cut])
+                        sentence = final_text or sentence
                     self.emit(Caption(
                         id=next_id, text=sentence, final=True, source=self.source,
                         start_s=pending_start / SR, end_s=(pending_start + cut) / SR,

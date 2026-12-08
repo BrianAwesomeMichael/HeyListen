@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import startup
+from ..osnames import START_AT_LOGIN
 from ..config import save_local_settings
 from ..core.knowledge import reference_folders
 from ..core.llm import Claude
@@ -400,10 +401,7 @@ class HomeWindow(QWidget):
         cal = self.tray.calendar
         cal_ok = cal.configured and not cal.status.startswith("Calendar error")
         claude_ok, claude_why = Claude(cfg.cloud).available()
-        try:
-            boot = (startup.startup_folder() / startup.SHORTCUT).exists()
-        except KeyError:
-            boot = True
+        boot = startup.is_installed() or not startup.supported()
         refs = any(f.is_dir() and any(f.iterdir())
                    for f in reference_folders(cfg.notes_path, "", cfg.knowledge.folder_name) if f.exists())
         cu = self.tray.catalog
@@ -419,7 +417,7 @@ class HomeWindow(QWidget):
              f"{len([j for j in cu.jobs if not j.closed])} jobs" if cu.connected and cu.jobs
              else "Pick jobs after meetings, file notes by job, send to-dos as tasks",
              lambda: self.tray.open_settings("clickup")),
-            (boot, "Start with Windows", "So reminders work without you starting it", self._install_startup),
+            (boot, START_AT_LOGIN, "So reminders work without you starting it", self._install_startup),
             (refs, "Add reference documents (optional)", "Talking points, product facts: used in suggestions",
              self.tray.add_reference_docs),
         ]

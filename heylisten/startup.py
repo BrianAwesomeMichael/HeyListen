@@ -1,4 +1,5 @@
-"""Start HeyListen in the tray when Windows starts (a shortcut in the Startup folder)."""
+"""Start HeyListen in the tray when you sign in: a shortcut in the Startup folder on Windows,
+a LaunchAgent on macOS."""
 
 from __future__ import annotations
 
@@ -16,9 +17,26 @@ def startup_folder() -> Path:
     return Path(os.environ["APPDATA"]) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
 
 
+def supported() -> bool:
+    return sys.platform == "darwin" or bool(os.environ.get("APPDATA"))
+
+
+def is_installed() -> bool:
+    if sys.platform == "darwin":
+        from .macos import login_item_installed
+        return login_item_installed()
+    try:
+        return (startup_folder() / SHORTCUT).exists()
+    except KeyError:
+        return False
+
+
 def install() -> str:
+    if sys.platform == "darwin":
+        from .macos import install_login_item
+        return install_login_item(PROJECT_ROOT)
     if sys.platform != "win32":
-        return "Only Windows is supported for now (on macOS, add it to Login Items)."
+        return "Only Windows and macOS are supported for now."
     exe = Path(sys.executable)
     pythonw = exe.with_name("pythonw.exe")   # no console window
     target = pythonw if pythonw.exists() else exe
@@ -34,6 +52,9 @@ def install() -> str:
 
 
 def uninstall() -> str:
+    if sys.platform == "darwin":
+        from .macos import uninstall_login_item
+        return uninstall_login_item()
     link = startup_folder() / SHORTCUT
     if link.exists():
         link.unlink()

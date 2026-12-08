@@ -103,10 +103,22 @@ class MicSource:
             self._stream = None
 
 
-class LoopbackSource:
-    """What the computer is playing (the far side of a Teams/Zoom/Meet call),
-    captured with WASAPI loopback on Windows via `soundcard`. On macOS, pick a
-    virtual device such as BlackHole as a mic instead."""
+def LoopbackSource(speaker: str = "", block_ms: int = 100):
+    """What the computer is playing (the far side of a Teams/Zoom/Meet call).
+    Windows: WASAPI loopback via `soundcard`. macOS: a Core Audio process tap
+    (the heylisten-syscap helper, macOS 14.2+), or a virtual input device such as
+    BlackHole when `system_device` names one."""
+    if sys.platform == "darwin":
+        if speaker.strip():
+            src = MicSource(speaker, block_ms)
+            src.name = "system"
+            return src
+        return MacTapSource(block_ms)
+    return WasapiLoopbackSource(speaker, block_ms)
+
+
+class WasapiLoopbackSource:
+    """Windows: WASAPI loopback of the default (or chosen) speaker via `soundcard`."""
 
     name = "system"
 
@@ -166,7 +178,102 @@ class LoopbackSource:
             self._thread.join(timeout=2)
 
 
+def syscap_path() -> str | None:
+    """The macOS system-audio helper: next to HeyListen.app's launcher, in the package
+    (mac/build_syscap.sh puts it there), or HEYLISTEN_SYSCAP."""
+    import os
+    from pathlib import Path
+
+    cands = [os.environ.get("HEYLISTEN_SYSCAP", ""),
+             str(Path(__file__).resolve().parent.parent / "bin" / "heylisten-syscap")]
+    return next((c for c in cands if c and os.access(c, os.X_OK)), None)
+
+
+class MacTapSource:
+    """macOS: everything the Mac plays, from the heylisten-syscap helper (a Core Audio
+    process tap). The first time, macOS asks for "System Audio Recording" permission;
+    without it the tap only delivers silence."""
+
+    name = "system"
+
+    def __init__(self, block_ms: int = 100):
+        self.block_ms = block_ms
+        self.device_name = "system audio (macOS)"
+        self._proc = None
+        self._thread: threading.Thread | None = None
+        self._stop = threading.Event()
+
+    def start(self, on_audio: AudioCallback) -> None:
+        import subprocess
+
+        exe = syscap_path()
+        if exe is None:
+            raise RuntimeError("The system-audio helper isn't built. Run mac/build_syscap.sh, "
+                               "or set system_device to a virtual device such as BlackHole.")
+        self._stop.clear()
+        self._proc = subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, bufsize=0)
+        header = self._proc.stdout.readline().decode("ascii", "replace").split()
+        if len(header) != 2 or header[0] != "HLCAP":
+            err = self._proc.stderr.read().decode("utf-8", "replace").strip() if self._proc.poll() is not None else ""
+            self.stop()
+            raise RuntimeError(err or "The system-audio helper didn't start.")
+        rate = int(header[1])
+        frames = int(rate * self.block_ms / 1000)
+        nbytes = frames * 4
+        proc = self._proc
+
+        def run():
+            silent_since = time.monotonic()
+            warned = False
+            buf = b""
+            try:
+                while not self._stop.is_set():
+                    chunk = proc.stdout.read(nbytes - len(buf))
+                    if not chunk:
+                        break
+                    buf += chunk
+                    if len(buf) < nbytes:
+                        continue
+                    block = np.frombuffer(buf, dtype="<f4")
+                    buf = b""
+                    if np.any(block):
+                        silent_since = time.monotonic()
+                    elif not warned and time.monotonic() - silent_since > 120:
+                        warned = True   # no permission looks exactly like a quiet Mac
+                        log.info("System audio has been silent for 2 minutes. If a call is playing, allow "
+                                 "HeyListen in System Settings > Privacy & Security > Screen & System Audio Recording.")
+                    on_audio(resample(block, rate))
+            except Exception:
+                log.exception("System audio capture stopped")
+            if not self._stop.is_set():
+                err = proc.stderr.read().decode("utf-8", "replace").strip() if proc.poll() is not None else ""
+                log.warning("System audio helper stopped%s", f": {err}" if err else "")
+
+        self._thread = threading.Thread(target=run, name="syscap-source", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        proc, self._proc = self._proc, None
+        if proc is not None:
+            try:
+                proc.stdin.close()      # the helper stops when its stdin closes
+                proc.terminate()
+                proc.wait(timeout=2)
+            except Exception:
+                proc.kill()
+        if self._thread is not None:
+            self._thread.join(timeout=2)
+            self._thread = None
+
+
 def list_speakers() -> str:
+    if sys.platform == "darwin":
+        tap = syscap_path()
+        return ("System audio (macOS): " + ("captured with a Core Audio tap (no setup needed)." if tap else
+                "run mac/build_syscap.sh to capture it,") +
+                "\nOr set [audio] system_device to a virtual input such as BlackHole (listed above).")
     import soundcard as sc
 
     default = sc.default_speaker().name

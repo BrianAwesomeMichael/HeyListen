@@ -14,6 +14,8 @@ import threading
 import time
 import urllib.request
 
+from ..osnames import THIS_COMPUTER
+
 log = logging.getLogger(__name__)
 
 JUDGE = """You watch a live work meeting transcript. The user is "Me"{name}.
@@ -109,7 +111,7 @@ class LocalAsClaude:
             return False, "Local only is on, but no local model is set ([suggestions] local_model)"
         if not self.local.usable:
             return False, f"The local model ({self.local.model}) isn't answering: is Ollama running?"
-        return True, f"On this PC ({self.local.model})"
+        return True, f"On {THIS_COMPUTER} ({self.local.model})"
 
     def complete(self, system: str, user: str, max_tokens: int = 2000, effort: str | None = None,
                  timeout: float | None = None, model: str | None = None) -> str:

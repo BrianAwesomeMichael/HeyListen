@@ -5,8 +5,9 @@
   being discussed and the agenda.
 - On demand: "Give me an idea" / "Small talk".
 
-Runs on the local model (on this PC: free, fast, nothing leaves the PC). Without one it
-can use Claude, but only if [suggestions] ideas_cloud is on.
+Runs on the local model (on this PC: free, fast, nothing leaves the PC). Without one,
+the buttons ask Claude (redacted, like a reply you ask for); the automatic ones use
+Claude only if [suggestions] ideas_cloud is on.
 """
 
 from __future__ import annotations
@@ -20,6 +21,7 @@ from datetime import datetime
 from typing import Callable
 
 from .events import Ideas
+from ..osnames import GPU_NAME, ON_THIS_COMPUTER
 
 log = logging.getLogger(__name__)
 
@@ -90,11 +92,16 @@ class IdeaCoach:
 
     @property
     def available(self) -> bool:
+        """Automatic ideas: the local model, or Claude only if ideas_cloud is on."""
+        return self._can(asked=False)
+
+    def _can(self, asked: bool) -> bool:
         if not self.cfg.ideas:
             return False
         if self.local is not None and getattr(self.local, "usable", False):
             return True
-        return bool(self.cfg.ideas_cloud and self.claude is not None and self.claude.available()[0])
+        # A button you pressed may use Claude, like a reply you ask for.
+        return bool((asked or self.cfg.ideas_cloud) and self.claude is not None and self.claude.available()[0])
 
     def on_line(self, speaker: str, text: str, is_me: bool) -> None:
         now = time.monotonic()
@@ -116,10 +123,13 @@ class IdeaCoach:
             mins = int(quiet // 60)
             self.request("join in", f"You've been quiet {mins} min" if mins else "Something you could add")
 
-    def request(self, kind: str = "join in", reason: str = "Asked by you") -> None:
-        if self._busy or not self.available:
-            if not self.available:
-                self.publish(Ideas(next(self._ids), [], reason, "Ideas need the local model (or Claude): Settings."))
+    def request(self, kind: str = "join in", reason: str = "Asked by you", asked: bool | None = None) -> None:
+        if asked is None:
+            asked = reason == "Asked by you"
+        if self._busy or not self._can(asked):
+            if not self._can(asked) and asked:
+                why = self.claude.available()[1] if self.claude is not None else "Not signed in to Claude"
+                self.publish(Ideas(next(self._ids), [], reason, f"Ideas need Claude or a local model: {why}."))
             return
         self._busy = True
         self.last_idea = time.monotonic()
@@ -138,14 +148,14 @@ class IdeaCoach:
                 log.info("Ideas (%s, %s) in %.1f s: %d", kind, where, time.perf_counter() - t0, len(ideas))
                 if ideas:
                     self.publish(Ideas(iid, ideas, reason, source=where))
-                elif reason == "Asked by you" or kind == "small talk":
+                elif asked:
                     self.publish(Ideas(iid, [], reason, "No ideas this time. Try again in a moment."))
             except Exception as exc:
                 log.info("Ideas failed: %s", exc)
                 slow = "timed out" in str(exc).lower()
-                msg = ("The model on this PC is slow right now (the graphics card is busy). Try again in a moment."
+                msg = (f"The model {ON_THIS_COMPUTER} is slow right now (the {GPU_NAME} is busy). Try again in a moment."
                        if slow else f"Couldn't get ideas: {exc}")
-                if reason == "Asked by you" or kind == "small talk":    # not for the quiet nudge
+                if asked:    # not for the automatic ones
                     self.publish(Ideas(iid, [], reason, msg))
             finally:
                 self._busy = False

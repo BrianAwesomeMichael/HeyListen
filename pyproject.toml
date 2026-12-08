@@ -12,11 +12,11 @@ dependencies = [
     "faster-whisper>=1.1",
     "numpy",
     "sounddevice>=0.4.6",
-    "PySide6>=6.6",
+    "PySide6-Essentials>=6.6",   # QtCore/Gui/Widgets/Network only (the full PySide6 adds ~800 MB)
     "sherpa-onnx>=1.10",  # speaker embeddings (voice recognition), CPU
     "soundcard>=0.4.3; sys_platform == 'win32'",  # system audio (WASAPI loopback)
     "wordfreq>=3.0",      # spotting uncommon words for the terms panel
-    "keyring>=24",        # Claude key in Windows Credential Manager, not in a file
+    "keyring>=24",        # Claude key in Windows Credential Manager / macOS Keychain, not in a file
     "anthropic>=2.0",     # suggested replies (optional at runtime: needs sign-in)
     "icalendar>=6.0",     # Google Calendar via its secret iCal address
     "recurring-ical-events>=3.0",
@@ -31,6 +31,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest"]
+# macOS on Apple Silicon: Whisper on the GPU through MLX (faster-whisper only uses the CPU there).
+mac = ["mlx-whisper>=0.4; sys_platform == 'darwin' and platform_machine == 'arm64'"]
 
 [project.scripts]
 heylisten = "heylisten.__main__:main"

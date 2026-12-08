@@ -27,7 +27,12 @@ class AudioConfig:
 class SttConfig:
     model: str = "large-v3-turbo"
     cpu_model: str = "small"
-    device: str = "auto"
+    device: str = "auto"              # auto | cuda | cpu | mlx (Apple Silicon GPU)
+    # Apple Silicon with mlx-whisper: finished lines with mlx_model, the words shown while someone is still
+    # talking with the much faster mlx_live_model (empty = mlx_model for both). For the most accurate
+    # lines (rare terms, accents) at about twice the delay: mlx-community/whisper-large-v3-turbo-q4.
+    mlx_model: str = "mlx-community/whisper-small.en-mlx-q4"
+    mlx_live_model: str = "mlx-community/whisper-base.en-mlx"
     compute_type: str = "auto"
     language: str = ""
     beam_size: int = 1
@@ -61,7 +66,7 @@ class NotesConfig:
     folder: str = ""        # empty = Dropbox\Meeting Notes (or Documents\Meeting Notes without Dropbox)
     title: str = ""         # empty = "Meeting HH-MM"
     import_screenshots: bool = True   # copy screenshots / screen recordings taken during the meeting into its notes
-    screenshot_folders: list[str] = field(default_factory=list)   # more folders to look in (default: Windows' own)
+    screenshot_folders: list[str] = field(default_factory=list)   # more folders to look in (default: the system's own)
 
 
 @dataclass
@@ -227,6 +232,14 @@ def dropbox_folder() -> Path | None:
             path = data.get(kind, {}).get("path")
             if path and Path(path).exists():
                 return Path(path)
+    if sys.platform == "darwin":   # Dropbox for macOS on File Provider: ~/Library/CloudStorage/Dropbox
+        cloud = Path.home() / "Library" / "CloudStorage"
+        try:
+            found = sorted(cloud.glob("Dropbox*"))
+        except OSError:
+            found = []
+        if found:
+            return found[0]
     return None
 
 

@@ -19,6 +19,8 @@ import threading
 import time
 from pathlib import Path
 
+from ..osnames import ON_THIS_COMPUTER
+
 log = logging.getLogger(__name__)
 
 VERDICTS = {
@@ -29,7 +31,7 @@ VERDICTS = {
     "bad": "This sucks",
 }
 
-SOURCES = {"local": "on this PC", "claude": "Claude"}
+SOURCES = {"local": ON_THIS_COMPUTER, "claude": "Claude"}
 
 
 class SuggestionFeedback:

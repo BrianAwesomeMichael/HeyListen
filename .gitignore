@@ -22,3 +22,6 @@ config.local.toml
 # Editors
 .vscode/
 .idea/
+
+# Built on the Mac by mac/build_syscap.sh and mac/build_app.sh
+heylisten/bin/

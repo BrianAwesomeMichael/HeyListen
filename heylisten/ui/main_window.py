@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 from ..config import Config
 from ..core.engine import Engine
 from ..core.events import Caption, Event, Ideas, Notice, SpeakerUpdate, Status, Suggestion, Term
+from ..osnames import HOTKEY_LABEL, ON_THIS_COMPUTER, SCREENSHOT_KEYS
 from . import theme
 from .rate import Thumbs
 
@@ -309,7 +310,7 @@ class SuggestionCard(QFrame):
             self.thumbs.reset()          # a new answer (or Claude's replacing the quick one): not rated yet
         self.current = s if s.status == "ready" else None
         self.thumbs.setVisible(s.status == "ready")
-        self.head.setText("QUICK ANSWER · ON THIS PC" if s.source == "local" else "SUGGESTED RESPONSE · CLAUDE")
+        self.head.setText(f"QUICK ANSWER · {ON_THIS_COMPUTER.upper()}" if s.source == "local" else "SUGGESTED RESPONSE · CLAUDE")
         ready = s.status == "ready"
         for b in (self.copy_btn, self.shorter_btn, self.question_btn):
             b.setVisible(ready or s.status in ("thinking", "listening"))
@@ -374,7 +375,7 @@ class IdeasCard(QFrame):
             w = self.items.takeAt(0).widget()
             if w is not None:
                 w.deleteLater()
-        self.reason.setText(ev.reason + (" · on this PC" if ev.source == "local" else ""))
+        self.reason.setText(ev.reason + (f" · {ON_THIS_COMPUTER}" if ev.source == "local" else ""))
         if ev.error:
             self.items.addWidget(label(ev.error, "Subtitle", wrap=True))
         for kind, text in ev.items:
@@ -467,6 +468,7 @@ class MainWindow(QWidget):
         self._drag_from: QPoint | None = None
         self._stick_to_bottom = True
         self._hotkey_ok = False
+        self._mac_hotkey = None          # macOS: a Carbon hotkey (heylisten.macos.GlobalHotkey)
         self.view = "full"
         self._full_size = None
         self.agenda_panel = None
@@ -602,7 +604,7 @@ class MainWindow(QWidget):
     def _more_menu(self) -> None:
         menu = QMenu(self)
         menu.addAction("Take a screenshot (saved with the notes)", self.take_screenshot)
-        a = menu.addAction("Save screenshots I copy (Win+Shift+S)")
+        a = menu.addAction(f"Save screenshots I copy ({SCREENSHOT_KEYS})")
         a.setCheckable(True)
         a.setChecked(self.watch_clipboard)
         a.toggled.connect(lambda on: setattr(self, "watch_clipboard", on))
@@ -691,7 +693,7 @@ class MainWindow(QWidget):
         self.section_label = label("LIVE CAPTIONS", "SectionLabel")
         top.addWidget(self.section_label)
         top.addStretch()
-        self.suggest_btn = QPushButton("Suggest a reply", toolTip="Ask Claude about the last minute (Ctrl+Shift+Space)")
+        self.suggest_btn = QPushButton("Suggest a reply", toolTip=f"Ask Claude about the last minute ({HOTKEY_LABEL})")
         self.suggest_btn.clicked.connect(lambda: self.engine.suggest("reply", "Asked by you"))
         self.suggest_btn.setVisible(self.config.suggestions.enabled)
         top.addWidget(self.suggest_btn)
@@ -837,7 +839,7 @@ class MainWindow(QWidget):
 
     def set_status(self, st: Status) -> None:
         styles = {
-            "listening": (theme.ACCENT_BG, theme.ACCENT_TEXT, "●  Listening · on this PC only"),
+            "listening": (theme.ACCENT_BG, theme.ACCENT_TEXT, f"●  Listening · {ON_THIS_COMPUTER} only"),
             "loading": (theme.PILL, theme.TEXT_BODY, "◌  " + (st.message or "Loading…")),
             "stopped": (theme.PILL, theme.TEXT_MUTED, "○  Not listening"),
             "error": ("#3A1F1F", theme.ERROR, "!  " + st.message[:80]),
@@ -879,7 +881,7 @@ class MainWindow(QWidget):
         if self.latencies:
             parts.append(f"latency {self.latencies[-1]:.0f} ms (median {statistics.median(self.latencies):.0f} ms)")
         if self.config.suggestions.enabled:
-            parts.append("Ctrl+Shift+Space asks Claude about the last minute" if self._hotkey_ok
+            parts.append(f"{HOTKEY_LABEL} asks Claude about the last minute" if self._hotkey_ok
                          else "Hotkey unavailable; use Suggest a reply")
         self.stats.setText("   ·   ".join(p for p in parts if p))
 
@@ -1032,8 +1034,17 @@ class MainWindow(QWidget):
         self.register_hotkey()
 
     def register_hotkey(self) -> None:
-        """Ctrl+Shift+Space works even when another app (the meeting) has focus."""
-        if sys.platform != "win32" or not self.config.suggestions.enabled:
+        """Ctrl+Shift+Space (⌃⇧Space on a Mac) works even when another app (the meeting) has focus."""
+        if not self.config.suggestions.enabled:
+            return
+        if sys.platform == "darwin":
+            from ..macos import GlobalHotkey
+            if self._mac_hotkey is None:
+                self._mac_hotkey = GlobalHotkey(lambda: self.engine.suggest("reply", HOTKEY_LABEL))
+            self._hotkey_ok = self._mac_hotkey.register()
+            self.update_stats()
+            return
+        if sys.platform != "win32":
             return
         import ctypes
 
@@ -1043,6 +1054,9 @@ class MainWindow(QWidget):
         self.update_stats()
 
     def unregister_hotkey(self) -> None:
+        if self._mac_hotkey is not None:
+            self._mac_hotkey.unregister()
+            self._hotkey_ok = False
         if sys.platform == "win32" and self._hotkey_ok:
             import ctypes
             ctypes.windll.user32.UnregisterHotKey(int(self.winId()), HOTKEY_ID)
@@ -1061,6 +1075,9 @@ class MainWindow(QWidget):
         super().showEvent(e)
         if not self._hotkey_ok:
             self.register_hotkey()
+        if sys.platform == "darwin":
+            from ..macos import float_over_fullscreen
+            float_over_fullscreen(int(self.winId()), bool(self.windowFlags() & Qt.WindowStaysOnTopHint))
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton and self._header.geometry().contains(e.position().toPoint()):

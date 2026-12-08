@@ -20,6 +20,7 @@ from ..config import SuggestConfig
 from .events import Suggestion
 from .naming import find_address
 from .redact import Redaction, Redactor
+from ..osnames import ON_THIS_COMPUTER
 
 log = logging.getLogger(__name__)
 
@@ -280,7 +281,7 @@ class Suggester:
                 race["local"] = (ask, text)
             log.info("Quick local answer in %.1f s (%s)", time.perf_counter() - t0, local.model)
             self.publish(Suggestion(sid, "ready", text=text, mode=mode, ask=ask, source="local",
-                                    reason=reason + " · quick answer on this PC, Claude's is coming"))
+                                    reason=reason + f" · quick answer {ON_THIS_COMPUTER}, Claude's is coming"))
 
         def run():
             try:
@@ -321,7 +322,7 @@ class Suggester:
                                          "heard": [f"{l.speaker}: {l.text}" for l in self.recent_lines()[-4:]],
                                          "at": time.strftime("%H:%M:%S"), "source": "local"})
                     self.publish(Suggestion(sid, "ready", text=quick[1], mode=mode, ask=quick[0], source="local",
-                                            reason=f"{reason} · quick answer on this PC (Claude: {msg})"))
+                                            reason=f"{reason} · quick answer {ON_THIS_COMPUTER} (Claude: {msg})"))
                 else:
                     self.publish(Suggestion(sid, "error", mode=mode, reason=reason, error=msg))
             finally:
